@@ -39,7 +39,28 @@ AD change committed
 
 The **IAM Identity Center periodic sync cycle is the dominant latency term.** DC replication is internal to AWS Managed AD and cannot be tuned.
 
-### 2.2 Networking scope (harness prerequisite, not a latency factor)
+### 2.2 Architecture diagram (AD → IDC sync)
+
+The diagram below visualizes the sync path from §2.1, highlighting that the **configurable AD sync runs inside the AWS managed control plane** (service-to-service, outside the customer VPC) and that the periodic sync cycle is the dominant latency term.
+
+Source file: [`docs/ad-idc-sync-architecture.drawio`](docs/ad-idc-sync-architecture.drawio) (open with [draw.io / diagrams.net](https://app.diagrams.net)).
+
+```
+                                  ┌──────────── AWS Cloud · Region eu-west-1 ────────────┐
+                                  │   ┌──── AWS Managed Control Plane (no customer VPC) ──┐
+ ┌───────────┐   1  commit        │   │                                                   │
+ │ AD Admin /  │────────────────▶ │ AWS Mgd  │  2 periodic read  │ Configurable │  3 write │
+ │ Harness     │  (ds-data/LDAP)   │ MS AD    │─────────────────▶│ AD Sync      │─────────▶ IDC Identity Store
+ └───────────┘   T0               │ (source) │  service-to-svc   │ (~1 hr cycle)│  T1       │        │
+                                  │   └───────────────────────────────────────────────────┘        │ 4 access usable
+                                  └────────────────────────────────────────────────────────────────┘────────▶ Downstream
+                                                                                                                (assignment /
+                                                                                                                 console login)
+```
+
+**Flow:** (1) change committed in AD at **T0** → (2) IDC configurable AD sync reads from AD service-to-service on its periodic cycle (~1 hr default) → (3) change written to the IDC identity store at **T1** (propagation 30 min–2 hr; new identities ~3 hr) → (4) access becomes usable (permission set assignment / console login / app access). Total latency = **T1 − T0**. DC replication and customer VPC/SG/DNS are **not** on this path.
+
+### 2.3 Networking scope (harness prerequisite, not a latency factor)
 
 VPC, subnet, security group, and DNS settings **do not affect the sync latency being measured.** The IAM Identity Center sync reads from AWS Managed AD service-to-service inside the AWS managed control plane — it does not traverse this account's VPC, security groups, or route tables. Network configuration therefore cannot change *how long* a change takes to propagate and is **out of scope for the latency results**.
 
@@ -172,3 +193,4 @@ _To be populated as experiments run._
 |------|--------|
 | 2026-11-09 | Initial document: objective, environment, documented timing table, methodology, testing strategy. |
 | 2026-11-09 | Added §2.2 Networking scope — clarifies VPC/subnet/SG/DNS are a harness prerequisite, not a latency factor, and out of scope for results. |
+| 2026-11-09 | Added §2.2 Architecture diagram (`docs/ad-idc-sync-architecture.drawio` + ASCII overview); networking scope renumbered to §2.3. |
