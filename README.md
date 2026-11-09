@@ -1,0 +1,158 @@
+# AWS Managed AD → IAM Identity Center Sync Time Investigation
+
+> **Status:** In progress
+> **Last updated:** 2026-11-09
+> **Owner:** _(add name)_
+
+## 1. Objective
+
+Investigate and quantify the synchronization latency between **AWS Directory Service (AWS Managed Microsoft AD)** and **AWS IAM Identity Center (IDC)** — i.e. how long it takes for a change made in Active Directory (new user, attribute change, group membership change, deletion) to appear in the IAM Identity Center identity store.
+
+The goal is to:
+- Measure observed latency per change type.
+- Compare observed latency against AWS-documented behavior.
+- Identify anomalies worth raising with AWS Support.
+
+## 2. Environment
+
+| Item | Value |
+|------|-------|
+| Directory type | AWS Managed Microsoft AD |
+| Directory region | eu-west-1 |
+| IAM Identity Center region | eu-west-1 (same region) |
+| Sync method | Configurable AD sync (current method for AD-connected IDC) |
+| On-prem AD trust | **None** — trust relationships empty (verified in Directory Service console → Networking & security → Trust relationships) |
+| Identity source | User and group objects live **directly** in AWS Managed Microsoft AD |
+| Test execution | Sandboxed on a separate system; test scripts to be ported there |
+
+### 2.1 Simplified sync path
+
+Because both services are managed and co-located in eu-west-1, and there is no on-prem trust, the sync path reduces to:
+
+```
+AD change committed
+   → DC replication (internal to AWS Managed AD, 2 DCs across AZs — minor, not tunable)
+   → IAM Identity Center configurable AD sync cycle (periodic — dominant latency term)
+   → IAM Identity Center identity store
+   → downstream effect (permission set assignment / console login / app access)
+```
+
+The **IAM Identity Center periodic sync cycle is the dominant latency term.** DC replication is internal to AWS Managed AD and cannot be tuned.
+
+## 3. Documented Sync Timing (AWS Baseline)
+
+Source: *How configurable AD sync works* — AWS IAM Identity Center User Guide.
+Reference: https://docs.aws.amazon.com/singlesignon/latest/userguide/how-it-works-configurable-ADsync.html
+
+| Operation | Documented timing | Notes |
+|-----------|-------------------|-------|
+| Initial creation / newly added to sync scope | **Every ~3 hours**; may take longer for large directories | New users/groups picked up at the next scheduled sync. Access can only be assigned **after** the identity has synced into the identity store. |
+| Ongoing update — default sync cycle | **Every 1 hour** (default) | Periodic read from source AD. |
+| Ongoing update — actual propagation | **30 minutes to 2 hours** | Depends on the size of the Active Directory. |
+| Attribute update | **May take one sync cycle** | Only attributes listed in **Attributes for access control** are synced. |
+| Group membership change (add/remove) | Per sync cycle | In-scope objects and their memberships are created/updated to map to source AD. |
+| Deletion (from source AD) | Next sync cycle | Objects deleted in source AD are deleted from the identity store. |
+| Removed from sync scope | Stops being updated | Objects no longer updated after removal from scope. |
+| Not synced for 28+ days | **User disabled** | Auto-disabled during next sync cycle unless still in another in-scope group. Pausing sync > 28 days disables all users. |
+
+**Baseline expectation to measure against:**
+- Updates (attribute / membership): **~30 min – 2 hr**
+- Newly scoped identities: **~3 hr**
+- Default cycle cadence: **hourly**
+
+## 4. Key Behavioral Facts
+
+- **Nested groups** (groups that are members of other groups) are also written to the identity store.
+- **Assignment constraint:** you can only assign access to a user/group **after** it has synced into the identity store.
+- **Attribute scope:** only the subset in *Attributes for access control* is synchronized.
+- **Sync can be paused/restarted** at any time; pausing > 28 days disables all users.
+
+## 5. Investigation Methodology
+
+Because the sync cycle is **periodic (~hourly)**, a single measurement is unreliable — observed latency depends entirely on where in the cycle the change landed. Latency must therefore be expressed as:
+
+```
+total latency = (time from change until next cycle starts)  +  (cycle processing time)
+```
+
+### 5.1 Steps
+
+1. **Establish cycle boundaries.** Determine when sync cycles actually run by observing CloudTrail activity from IAM Identity Center directory / identity-store sources in eu-west-1. Map the cadence and offset so each latency measurement can be expressed as *time-into-cycle* + *cycle-processing-time*.
+2. **Measure each change type across many cycles** (15–20 runs, varied times of day). Report **min / median / p95 / max** against the documented windows.
+3. **Separate the sub-layers:** timestamp when the change is visible on the AWS Managed AD side (`ds-data` / LDAP) vs. when it appears in the identity store (`identitystore` APIs). The gap is the Identity Center share.
+4. **Report** per-change-type latency table, comparison to documented behavior, and escalate anomalies to AWS Support with timestamps, directory ID, and IDC instance ARN.
+
+## 6. Testing Strategy
+
+### 6.1 Change types to test (scenarios)
+
+| # | Scenario | Change | Expected (docs) |
+|---|----------|--------|-----------------|
+| 1 | Attribute change | Update an attribute (e.g. `title` / `displayName`) on an in-scope user | 30 min – 2 hr (one sync cycle) |
+| 2 | Group membership add | Add an existing in-scope user to an existing in-scope group | 30 min – 2 hr |
+| 3 | Group membership remove | Remove that user from the group | 30 min – 2 hr |
+| 4 | New user into sync scope | Add a new user to the sync scope | ~3 hr |
+| 5 | Deletion | Delete a user/group from source AD | Next sync cycle |
+
+### 6.2 Test harness design
+
+A self-contained harness to be ported to the sandboxed system that:
+
+1. Makes a timestamped change in AD (or records T0 when the change is made manually).
+2. Polls the IAM Identity Center identity store until the change appears, recording T1.
+3. Logs latency and time-into-cycle to CSV across many runs.
+
+**Measurement points:**
+- **T0** — change committed in AD. Capture in UTC (`Get-Date -AsUTC` on Windows, or UTC timestamp at `ldapmodify` time).
+- **T_ad** — change visible on the AWS Managed AD side (LDAP / `ds-data`).
+- **T1** — change first visible in the IDC identity store (`identitystore` API).
+- **Latency (total)** = T1 − T0. **IDC share** = T1 − T_ad.
+
+**Polling side APIs (read):**
+- `identitystore list-group-memberships`
+- `identitystore get-user-id` / `describe-user`
+- `sso-admin` for assignment-related checks
+
+**Passive evidence:**
+- **CloudTrail** events from `sso-directory.amazonaws.com`, `identitystore.amazonaws.com`, `ds.amazonaws.com` — show when IDC actually updated its store and when sync cycles ran.
+- **Console** sync status / last-sync indicators (Directory Service and IDC).
+
+### 6.3 Factors to vary
+
+- In-scope vs. out-of-scope objects.
+- Group size; nested vs. flat groups.
+- Change producing a **new assignment** vs. change to an **existing** one.
+- Triggered refresh (login, re-assignment) vs. waiting for the periodic cycle.
+- Time of day (to sample different points in the cycle).
+
+### 6.4 Open decisions (to finalize before scripting)
+
+- **Test box OS:** Windows (PowerShell AD module) vs. Linux (`ldapmodify`) for the AD-change side — _TBD_.
+- **Script makes the change vs. poll-only** (cleaner T0 if the script makes the change) — _TBD_.
+- **Language:** Python/boto3 (preferred, cross-platform, clean CSV) vs. bash + AWS CLI — _TBD_.
+
+## 7. Results
+
+_To be populated as experiments run._
+
+| Scenario | Runs | Min | Median | p95 | Max | vs. documented |
+|----------|------|-----|--------|-----|-----|----------------|
+| 1. Attribute change | | | | | | |
+| 2. Group add | | | | | | |
+| 3. Group remove | | | | | | |
+| 4. New user in scope | | | | | | |
+| 5. Deletion | | | | | | |
+
+## 8. References
+
+- IAM Identity Center — How configurable AD sync works: https://docs.aws.amazon.com/singlesignon/latest/userguide/how-it-works-configurable-ADsync.html
+- IAM Identity Center configurable AD sync (overview): https://docs.aws.amazon.com/singlesignon/latest/userguide/provision-users-from-ad-configurable-ADsync.html
+- Manage Sync page: https://docs.aws.amazon.com/singlesignon/latest/userguide/manage-sync-configurable-ADsync.html
+- Add users and groups to your sync scope: https://docs.aws.amazon.com/singlesignon/latest/userguide/manage-sync-add-users-groups-configurable-ADsync.html
+- Automate your sync configuration: https://docs.aws.amazon.com/singlesignon/latest/userguide/automate-sync-configuration-configurable-ADsync.html
+
+## 9. Change Log
+
+| Date | Change |
+|------|--------|
+| 2026-11-09 | Initial document: objective, environment, documented timing table, methodology, testing strategy. |
