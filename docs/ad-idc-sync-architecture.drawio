@@ -1,190 +1,152 @@
-<mxfile host="Electron" version="29.6.1">
+<mxfile host="Electron">
   <diagram name="Page-1" id="diagram-ad-idc-sync">
-    <mxGraphModel dx="1600" dy="900" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="1600" pageHeight="900" math="0" shadow="0">
+    <mxGraphModel dx="1141" dy="909" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="1600" pageHeight="900" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
-
-        <!-- Title block -->
-        <mxCell id="title-group" connectable="0" style="group;fontFamily=Helvetica;" value="" vertex="1" parent="1">
+        <mxCell id="title-group" connectable="0" parent="1" style="group;fontFamily=Helvetica;" value="" vertex="1">
           <mxGeometry height="83" width="1500" x="50" y="30" as="geometry" />
         </mxCell>
-        <mxCell id="title-text" style="text;html=1;resizable=1;points=[];autosize=1;align=left;verticalAlign=top;spacingTop=-4;fontSize=30;fontStyle=1;fontFamily=Helvetica;" value="AWS Managed AD to IAM Identity Center Sync" vertex="1" parent="title-group">
+        <mxCell id="title-text" parent="title-group" style="text;html=1;resizable=1;points=[];autosize=1;align=left;verticalAlign=top;spacingTop=-4;fontSize=30;fontStyle=1;fontFamily=Helvetica;" value="AWS Managed AD to IAM Identity Center Sync" vertex="1">
           <mxGeometry height="42" width="900" as="geometry" />
         </mxCell>
-        <mxCell id="subtitle-text" style="text;html=1;resizable=0;points=[];autosize=1;align=left;verticalAlign=top;spacingTop=-4;fontSize=16;fontFamily=Helvetica;" value="Configurable AD sync runs inside the AWS managed control plane (eu-west-1, same-region, no on-prem trust)" vertex="1" parent="title-group">
+        <mxCell id="subtitle-text" parent="title-group" style="text;html=1;resizable=0;points=[];autosize=1;align=left;verticalAlign=top;spacingTop=-4;fontSize=16;fontFamily=Helvetica;" value="Configurable AD sync runs inside the AWS managed control plane (eu-west-1, same-region, no on-prem trust)" vertex="1">
           <mxGeometry height="25" width="1100" x="5" y="40" as="geometry" />
         </mxCell>
-        <mxCell id="title-separator" style="line;strokeWidth=2;html=1;fontSize=14;strokeColor=#FF9900;fontFamily=Helvetica;" value="" vertex="1" parent="title-group">
+        <mxCell id="title-separator" parent="title-group" style="line;strokeWidth=2;html=1;fontSize=14;strokeColor=#FF9900;fontFamily=Helvetica;" value="" vertex="1">
           <mxGeometry height="10" width="1490" x="5" y="70" as="geometry" />
         </mxCell>
-
-        <!-- External actor: AD administrator -->
-        <mxCell id="actor-container" style="fillColor=#f5f5f5;strokeColor=light-dark(#666666,#D4D4D4);rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=12;fontColor=#333333;fontFamily=Helvetica;container=1;collapsible=0;shadow=1;strokeWidth=1;" value="AD Admin / Harness" vertex="1" parent="1">
-          <mxGeometry x="70" y="320" width="120" height="110" as="geometry" />
+        <mxCell id="actor-container" parent="1" style="fillColor=#f5f5f5;strokeColor=light-dark(#666666,#D4D4D4);rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=12;fontColor=#333333;fontFamily=Helvetica;container=1;collapsible=0;shadow=1;strokeWidth=1;" value="AD Admin / Harness" vertex="1">
+          <mxGeometry height="110" width="120" x="70" y="320" as="geometry" />
         </mxCell>
-        <mxCell id="actor-icon" style="sketch=0;points=[[0,0,0],[0.25,0,0],[0.5,0,0],[0.75,0,0],[1,0,0],[0,1,0],[0.25,1,0],[0.5,1,0],[0.75,1,0],[1,1,0],[0,0.25,0],[0,0.5,0],[0,0.75,0],[1,0.25,0],[1,0.5,0],[1,0.75,0]];outlineConnect=0;fontColor=#232F3E;fillColor=#232F3D;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.users;fontFamily=Helvetica;" value="" vertex="1" parent="actor-container">
-          <mxGeometry x="36" y="35" width="48" height="48" as="geometry" />
+        <mxCell id="actor-icon" parent="actor-container" style="sketch=0;points=[[0,0,0],[0.25,0,0],[0.5,0,0],[0.75,0,0],[1,0,0],[0,1,0],[0.25,1,0],[0.5,1,0],[0.75,1,0],[1,1,0],[0,0.25,0],[0,0.5,0],[0,0.75,0],[1,0.25,0],[1,0.5,0],[1,0.75,0]];outlineConnect=0;fontColor=#232F3E;fillColor=#232F3D;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.users;fontFamily=Helvetica;" value="" vertex="1">
+          <mxGeometry height="48" width="48" x="36" y="35" as="geometry" />
         </mxCell>
-
-        <!-- AWS Cloud boundary -->
-        <mxCell id="aws-cloud" style="points=[[0,0],[0.25,0],[0.5,0],[0.75,0],[1,0],[1,0.25],[1,0.5],[1,0.75],[1,1],[0.75,1],[0.5,1],[0.25,1],[0,1],[0,0.75],[0,0.5],[0,0.25]];outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=12;fontStyle=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_aws_cloud;strokeColor=#232F3E;fillColor=light-dark(#232F3E0D,#232F3E0D);fillStyle=auto;verticalAlign=top;align=left;spacingLeft=30;fontColor=#232F3E;dashed=0;container=1;pointerEvents=0;collapsible=0;recursiveResize=0" value="AWS Cloud" vertex="1" parent="1">
-          <mxGeometry x="260" y="160" width="1180" height="560" as="geometry" />
+        <mxCell id="aws-cloud" parent="1" style="points=[[0,0],[0.25,0],[0.5,0],[0.75,0],[1,0],[1,0.25],[1,0.5],[1,0.75],[1,1],[0.75,1],[0.5,1],[0.25,1],[0,1],[0,0.75],[0,0.5],[0,0.25]];outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=12;fontStyle=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_aws_cloud;strokeColor=#232F3E;fillColor=light-dark(#232F3E0D,#232F3E0D);fillStyle=auto;verticalAlign=top;align=left;spacingLeft=30;fontColor=#232F3E;dashed=0;container=1;pointerEvents=0;collapsible=0;recursiveResize=0" value="AWS Cloud" vertex="1">
+          <mxGeometry height="560" width="1180" x="260" y="160" as="geometry" />
         </mxCell>
-
-        <!-- Region boundary (decoration, container=0) -->
-        <mxCell id="region" style="points=[[0,0],[0.25,0],[0.5,0],[0.75,0],[1,0],[1,0.25],[1,0.5],[1,0.75],[1,1],[0.75,1],[0.5,1],[0.25,1],[0,1],[0,0.75],[0,0.5],[0,0.25]];outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_region;strokeColor=#00A4A6;fillColor=light-dark(#0C7B7D0D,#0C7B7D0D);fillStyle=auto;verticalAlign=top;align=left;spacingLeft=30;fontColor=#00A4A6;dashed=1;container=0;pointerEvents=0;collapsible=0;recursiveResize=0" value="Region: eu-west-1" vertex="1" parent="1">
-          <mxGeometry x="300" y="210" width="1100" height="480" as="geometry" />
+        <mxCell id="region" parent="1" style="points=[[0,0],[0.25,0],[0.5,0],[0.75,0],[1,0],[1,0.25],[1,0.5],[1,0.75],[1,1],[0.75,1],[0.5,1],[0.25,1],[0,1],[0,0.75],[0,0.5],[0,0.25]];outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_region;strokeColor=#00A4A6;fillColor=light-dark(#0C7B7D0D,#0C7B7D0D);fillStyle=auto;verticalAlign=top;align=left;spacingLeft=30;fontColor=#00A4A6;dashed=1;container=0;pointerEvents=0;collapsible=0;recursiveResize=0" value="Region: eu-west-1" vertex="1">
+          <mxGeometry height="480" width="1100" x="300" y="210" as="geometry" />
         </mxCell>
-
-        <!-- Managed Control Plane boundary (decoration, container=0) -->
-        <mxCell id="control-plane" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=8 8;strokeColor=#00A4A6;fillColor=none;verticalAlign=top;align=center;fontStyle=2;fontSize=13;fontColor=#00A4A6;fontFamily=Helvetica;container=0;pointerEvents=0;collapsible=0;" value="AWS Managed Control Plane (service-to-service, outside customer VPC)" vertex="1" parent="1">
-          <mxGeometry x="560" y="250" width="560" height="320" as="geometry" />
+        <mxCell id="control-plane" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=8 8;strokeColor=#00A4A6;fillColor=none;verticalAlign=top;align=center;fontStyle=2;fontSize=13;fontColor=#00A4A6;fontFamily=Helvetica;container=0;pointerEvents=0;collapsible=0;" value="AWS Managed Control Plane (service-to-service, outside customer VPC)" vertex="1">
+          <mxGeometry height="320" width="560" x="560" y="250" as="geometry" />
         </mxCell>
-
-        <!-- Service 1: AWS Managed Microsoft AD (source) -->
-        <mxCell id="grp-ad" style="fillColor=#FFEBEE;strokeColor=#DD344C;rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=12;fontColor=#DD344C;fontFamily=Helvetica;container=1;collapsible=0;shadow=1;strokeWidth=1.5;" value="Directory" vertex="1" parent="1">
-          <mxGeometry x="360" y="370" width="150" height="130" as="geometry" />
+        <mxCell id="grp-ad" parent="1" style="fillColor=#FFEBEE;strokeColor=#DD344C;rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=12;fontColor=#DD344C;fontFamily=Helvetica;container=1;collapsible=0;shadow=1;strokeWidth=1.5;" value="Directory" vertex="1">
+          <mxGeometry height="130" width="150" x="360" y="370" as="geometry" />
         </mxCell>
-        <mxCell id="svc-ad" style="sketch=0;points=[[0,0,0],[0.25,0,0],[0.5,0,0],[0.75,0,0],[1,0,0],[0,1,0],[0.25,1,0],[0.5,1,0],[0.75,1,0],[1,1,0],[0,0.25,0],[0,0.5,0],[0,0.75,0],[1,0.25,0],[1,0.5,0],[1,0.75,0]];outlineConnect=0;fontColor=#232F3E;fillColor=#DD344C;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.directory_service;fontFamily=Helvetica;shadow=1;" value="AWS Managed Microsoft AD&lt;div&gt;&lt;i&gt;source of truth (2 DCs / AZs)&lt;/i&gt;&lt;/div&gt;" vertex="1" parent="grp-ad">
-          <mxGeometry x="51" y="30" width="48" height="48" as="geometry" />
+        <mxCell id="svc-ad" parent="grp-ad" style="sketch=0;points=[[0,0,0],[0.25,0,0],[0.5,0,0],[0.75,0,0],[1,0,0],[0,1,0],[0.25,1,0],[0.5,1,0],[0.75,1,0],[1,1,0],[0,0.25,0],[0,0.5,0],[0,0.75,0],[1,0.25,0],[1,0.5,0],[1,0.75,0]];outlineConnect=0;fontColor=#232F3E;fillColor=#DD344C;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.directory_service;fontFamily=Helvetica;shadow=1;" value="AWS Managed Microsoft AD&lt;div&gt;&lt;i&gt;source of truth (2 DCs / AZs)&lt;/i&gt;&lt;/div&gt;" vertex="1">
+          <mxGeometry height="48" width="48" x="51" y="30" as="geometry" />
         </mxCell>
-
-        <!-- Service 2: IAM Identity Center configurable AD sync (engine) -->
-        <mxCell id="grp-sync" style="fillColor=#FFEBEE;strokeColor=#DD344C;rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=12;fontColor=#DD344C;fontFamily=Helvetica;container=1;collapsible=0;shadow=1;strokeWidth=1.5;" value="Auth" vertex="1" parent="1">
-          <mxGeometry x="640" y="370" width="170" height="130" as="geometry" />
+        <mxCell id="grp-sync" parent="1" style="fillColor=#FFEBEE;strokeColor=#DD344C;rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=12;fontColor=#DD344C;fontFamily=Helvetica;container=1;collapsible=0;shadow=1;strokeWidth=1.5;" value="Auth" vertex="1">
+          <mxGeometry height="130" width="170" x="640" y="370" as="geometry" />
         </mxCell>
-        <mxCell id="svc-sync" style="sketch=0;points=[[0,0,0],[0.25,0,0],[0.5,0,0],[0.75,0,0],[1,0,0],[0,1,0],[0.25,1,0],[0.5,1,0],[0.75,1,0],[1,1,0],[0,0.25,0],[0,0.5,0],[0,0.75,0],[1,0.25,0],[1,0.5,0],[1,0.75,0]];outlineConnect=0;fontColor=#232F3E;fillColor=#DD344C;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.single_sign_on;fontFamily=Helvetica;shadow=1;" value="Configurable AD Sync&lt;div&gt;&lt;i&gt;periodic cycle ~1 hr&lt;/i&gt;&lt;/div&gt;" vertex="1" parent="grp-sync">
-          <mxGeometry x="61" y="30" width="48" height="48" as="geometry" />
+        <mxCell id="svc-sync" parent="grp-sync" style="sketch=0;points=[[0,0,0],[0.25,0,0],[0.5,0,0],[0.75,0,0],[1,0,0],[0,1,0],[0.25,1,0],[0.5,1,0],[0.75,1,0],[1,1,0],[0,0.25,0],[0,0.5,0],[0,0.75,0],[1,0.25,0],[1,0.5,0],[1,0.75,0]];outlineConnect=0;fontColor=#232F3E;fillColor=#DD344C;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.single_sign_on;fontFamily=Helvetica;shadow=1;" value="Configurable AD Sync&lt;div&gt;&lt;i&gt;periodic cycle ~1 hr&lt;/i&gt;&lt;/div&gt;" vertex="1">
+          <mxGeometry height="48" width="48" x="61" y="30" as="geometry" />
         </mxCell>
-
-        <!-- Service 3: IAM Identity Center identity store (target) -->
-        <mxCell id="grp-idstore" style="fillColor=#FFEBEE;strokeColor=#DD344C;rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=12;fontColor=#DD344C;fontFamily=Helvetica;container=1;collapsible=0;shadow=1;strokeWidth=1.5;" value="Identity Store" vertex="1" parent="1">
-          <mxGeometry x="940" y="370" width="150" height="130" as="geometry" />
+        <mxCell id="grp-idstore" parent="1" style="fillColor=#FFEBEE;strokeColor=#DD344C;rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=12;fontColor=#DD344C;fontFamily=Helvetica;container=1;collapsible=0;shadow=1;strokeWidth=1.5;" value="Identity Store" vertex="1">
+          <mxGeometry height="130" width="150" x="940" y="370" as="geometry" />
         </mxCell>
-        <mxCell id="svc-idstore" style="sketch=0;points=[[0,0,0],[0.25,0,0],[0.5,0,0],[0.75,0,0],[1,0,0],[0,1,0],[0.25,1,0],[0.5,1,0],[0.75,1,0],[1,1,0],[0,0.25,0],[0,0.5,0],[0,0.75,0],[1,0.25,0],[1,0.5,0],[1,0.75,0]];outlineConnect=0;fontColor=#232F3E;fillColor=#DD344C;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.identity_and_access_management;fontFamily=Helvetica;shadow=1;" value="IDC Identity Store&lt;div&gt;&lt;i&gt;users &amp; groups&lt;/i&gt;&lt;/div&gt;" vertex="1" parent="grp-idstore">
-          <mxGeometry x="51" y="30" width="48" height="48" as="geometry" />
+        <mxCell id="svc-idstore" parent="grp-idstore" style="sketch=0;points=[[0,0,0],[0.25,0,0],[0.5,0,0],[0.75,0,0],[1,0,0],[0,1,0],[0.25,1,0],[0.5,1,0],[0.75,1,0],[1,1,0],[0,0.25,0],[0,0.5,0],[0,0.75,0],[1,0.25,0],[1,0.5,0],[1,0.75,0]];outlineConnect=0;fontColor=#232F3E;fillColor=#DD344C;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.identity_and_access_management;fontFamily=Helvetica;shadow=1;" value="IDC Identity Store&lt;div&gt;&lt;i&gt;users &amp; groups&lt;/i&gt;&lt;/div&gt;" vertex="1">
+          <mxGeometry height="48" width="48" x="51" y="30" as="geometry" />
         </mxCell>
-
-        <!-- Service 4: Downstream effect -->
-        <mxCell id="grp-downstream" style="fillColor=#F5F5F5;strokeColor=#666666;rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=12;fontColor=#666666;fontFamily=Helvetica;container=1;collapsible=0;shadow=1;strokeWidth=1.5;" value="Access" vertex="1" parent="1">
-          <mxGeometry x="1200" y="370" width="170" height="130" as="geometry" />
+        <mxCell id="grp-downstream" parent="1" style="fillColor=#F5F5F5;strokeColor=#666666;rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontStyle=1;fontSize=12;fontColor=#666666;fontFamily=Helvetica;container=1;collapsible=0;shadow=1;strokeWidth=1.5;" value="Access" vertex="1">
+          <mxGeometry height="130" width="170" x="1200" y="370" as="geometry" />
         </mxCell>
-        <mxCell id="svc-downstream" style="sketch=0;points=[[0,0,0],[0.25,0,0],[0.5,0,0],[0.75,0,0],[1,0,0],[0,1,0],[0.25,1,0],[0.5,1,0],[0.75,1,0],[1,1,0],[0,0.25,0],[0,0.5,0],[0,0.75,0],[1,0.25,0],[1,0.5,0],[1,0.75,0]];outlineConnect=0;fontColor=#232F3E;fillColor=#232F3D;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.management_console;fontFamily=Helvetica;shadow=1;" value="Downstream Effect&lt;div&gt;&lt;i&gt;assignment / console login&lt;/i&gt;&lt;/div&gt;" vertex="1" parent="grp-downstream">
-          <mxGeometry x="61" y="30" width="48" height="48" as="geometry" />
+        <mxCell id="svc-downstream" parent="grp-downstream" style="sketch=0;points=[[0,0,0],[0.25,0,0],[0.5,0,0],[0.75,0,0],[1,0,0],[0,1,0],[0.25,1,0],[0.5,1,0],[0.75,1,0],[1,1,0],[0,0.25,0],[0,0.5,0],[0,0.75,0],[1,0.25,0],[1,0.5,0],[1,0.75,0]];outlineConnect=0;fontColor=#232F3E;fillColor=#232F3D;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.management_console;fontFamily=Helvetica;shadow=1;" value="Downstream Effect&lt;div&gt;&lt;i&gt;assignment / console login&lt;/i&gt;&lt;/div&gt;" vertex="1">
+          <mxGeometry height="48" width="48" x="61" y="30" as="geometry" />
         </mxCell>
-
-        <!-- Edges -->
-        <!-- Step 1: Admin commits change to AD -->
-        <mxCell id="edge-actor-ad" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;elbow=vertical;startArrow=none;endFill=1;strokeColor=#545B64;rounded=0;" edge="1" parent="1" source="actor-icon" target="svc-ad">
+        <mxCell id="edge-actor-ad" edge="1" parent="1" source="actor-icon" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;elbow=vertical;startArrow=none;endFill=1;strokeColor=#545B64;rounded=0;" target="svc-ad">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="edge-actor-ad-label" value="T0: commit change&lt;div&gt;&lt;i&gt;ds-data / LDAP&lt;/i&gt;&lt;/div&gt;" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];labelBackgroundColor=none;fontFamily=Helvetica;fontSize=11;" connectable="0" vertex="1" parent="edge-actor-ad">
-          <mxGeometry relative="1" x="-0.1" y="0" as="geometry">
+        <mxCell id="edge-actor-ad-label" connectable="0" parent="edge-actor-ad" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];labelBackgroundColor=none;fontFamily=Helvetica;fontSize=11;" value="T0: commit change&lt;div&gt;&lt;i&gt;ds-data / LDAP&lt;/i&gt;&lt;/div&gt;" vertex="1">
+          <mxGeometry relative="1" x="-0.1" as="geometry">
+            <mxPoint x="25" y="58" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="edge-ad-sync" edge="1" parent="1" source="svc-ad" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;elbow=vertical;startArrow=none;endFill=1;strokeColor=#545B64;rounded=0;" target="svc-sync">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge-ad-sync-label" connectable="0" parent="edge-ad-sync" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];labelBackgroundColor=none;fontFamily=Helvetica;fontSize=11;" value="periodic read&lt;div&gt;&lt;i&gt;service-to-service&lt;/i&gt;&lt;/div&gt;" vertex="1">
+          <mxGeometry relative="1" as="geometry">
             <mxPoint as="offset" />
           </mxGeometry>
         </mxCell>
-
-        <!-- Step 2: Sync reads from AD -->
-        <mxCell id="edge-ad-sync" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;elbow=vertical;startArrow=none;endFill=1;strokeColor=#545B64;rounded=0;" edge="1" parent="1" source="svc-ad" target="svc-sync">
+        <mxCell id="edge-sync-idstore" edge="1" parent="1" source="svc-sync" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;elbow=vertical;startArrow=none;endFill=1;strokeColor=#545B64;rounded=0;" target="svc-idstore">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="edge-ad-sync-label" value="periodic read&lt;div&gt;&lt;i&gt;service-to-service&lt;/i&gt;&lt;/div&gt;" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];labelBackgroundColor=none;fontFamily=Helvetica;fontSize=11;" connectable="0" vertex="1" parent="edge-ad-sync">
-          <mxGeometry relative="1" x="0" y="0" as="geometry">
+        <mxCell id="edge-sync-idstore-label" connectable="0" parent="edge-sync-idstore" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];labelBackgroundColor=none;fontFamily=Helvetica;fontSize=11;" value="T1: write to store&lt;div&gt;&lt;i&gt;30 min - 2 hr&lt;/i&gt;&lt;/div&gt;" vertex="1">
+          <mxGeometry relative="1" as="geometry">
             <mxPoint as="offset" />
           </mxGeometry>
         </mxCell>
-
-        <!-- Step 3: Sync writes to identity store -->
-        <mxCell id="edge-sync-idstore" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;elbow=vertical;startArrow=none;endFill=1;strokeColor=#545B64;rounded=0;" edge="1" parent="1" source="svc-sync" target="svc-idstore">
+        <mxCell id="edge-idstore-downstream" edge="1" parent="1" source="svc-idstore" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;elbow=vertical;startArrow=none;endFill=1;strokeColor=#545B64;rounded=0;" target="svc-downstream">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="edge-sync-idstore-label" value="T1: write to store&lt;div&gt;&lt;i&gt;30 min - 2 hr&lt;/i&gt;&lt;/div&gt;" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];labelBackgroundColor=none;fontFamily=Helvetica;fontSize=11;" connectable="0" vertex="1" parent="edge-sync-idstore">
-          <mxGeometry relative="1" x="0" y="0" as="geometry">
+        <mxCell id="edge-idstore-downstream-label" connectable="0" parent="edge-idstore-downstream" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];labelBackgroundColor=none;fontFamily=Helvetica;fontSize=11;" value="access usable&lt;div&gt;&lt;i&gt;after sync&lt;/i&gt;&lt;/div&gt;" vertex="1">
+          <mxGeometry relative="1" as="geometry">
             <mxPoint as="offset" />
           </mxGeometry>
         </mxCell>
-
-        <!-- Step 4: Identity store enables downstream access -->
-        <mxCell id="edge-idstore-downstream" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;elbow=vertical;startArrow=none;endFill=1;strokeColor=#545B64;rounded=0;" edge="1" parent="1" source="svc-idstore" target="svc-downstream">
-          <mxGeometry relative="1" as="geometry" />
+        <mxCell id="step-1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=16;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;align=center;verticalAlign=middle;labelBackgroundColor=none;" value="1" vertex="1">
+          <mxGeometry height="28" width="28" x="214" y="300" as="geometry" />
         </mxCell>
-        <mxCell id="edge-idstore-downstream-label" value="access usable&lt;div&gt;&lt;i&gt;after sync&lt;/i&gt;&lt;/div&gt;" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];labelBackgroundColor=none;fontFamily=Helvetica;fontSize=11;" connectable="0" vertex="1" parent="edge-idstore-downstream">
-          <mxGeometry relative="1" x="0" y="0" as="geometry">
-            <mxPoint as="offset" />
-          </mxGeometry>
+        <mxCell id="step-2" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=16;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;align=center;verticalAlign=middle;labelBackgroundColor=none;" value="2" vertex="1">
+          <mxGeometry height="28" width="28" x="524" y="340" as="geometry" />
         </mxCell>
-
-        <!-- On-diagram step badges -->
-        <mxCell id="step-1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=16;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;align=center;verticalAlign=middle;labelBackgroundColor=none;" value="1" vertex="1" parent="1">
-          <mxGeometry x="214" y="300" width="28" height="28" as="geometry" />
+        <mxCell id="step-3" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=16;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;align=center;verticalAlign=middle;labelBackgroundColor=none;" value="3" vertex="1">
+          <mxGeometry height="28" width="28" x="824" y="340" as="geometry" />
         </mxCell>
-        <mxCell id="step-2" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=16;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;align=center;verticalAlign=middle;labelBackgroundColor=none;" value="2" vertex="1" parent="1">
-          <mxGeometry x="524" y="340" width="28" height="28" as="geometry" />
+        <mxCell id="step-4" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=16;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;align=center;verticalAlign=middle;labelBackgroundColor=none;" value="4" vertex="1">
+          <mxGeometry height="28" width="28" x="1104" y="340" as="geometry" />
         </mxCell>
-        <mxCell id="step-3" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=16;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;align=center;verticalAlign=middle;labelBackgroundColor=none;" value="3" vertex="1" parent="1">
-          <mxGeometry x="824" y="340" width="28" height="28" as="geometry" />
-        </mxCell>
-        <mxCell id="step-4" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=16;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;align=center;verticalAlign=middle;labelBackgroundColor=none;" value="4" vertex="1" parent="1">
-          <mxGeometry x="1104" y="340" width="28" height="28" as="geometry" />
-        </mxCell>
-
-        <!-- Right sidebar legend -->
-        <mxCell id="legend-bg" style="verticalLabelPosition=bottom;verticalAlign=top;html=1;shape=mxgraph.basic.rect;fillColor2=none;strokeWidth=1;size=20;indent=5;fillColor=light-dark(#EDF3FF,#305363);strokeColor=#6c8ebf;fontFamily=Helvetica;" value="" vertex="1" parent="1">
+        <mxCell id="legend-bg" parent="1" style="verticalLabelPosition=bottom;verticalAlign=top;html=1;shape=mxgraph.basic.rect;fillColor2=none;strokeWidth=1;size=20;indent=5;fillColor=light-dark(#EDF3FF,#305363);strokeColor=#6c8ebf;fontFamily=Helvetica;" value="" vertex="1">
           <mxGeometry height="690" width="520" x="1480" y="30" as="geometry" />
         </mxCell>
-        <mxCell id="legend-title" style="text;html=1;align=left;verticalAlign=top;fontSize=18;fontStyle=1;fontFamily=Helvetica;fontColor=light-dark(#000000,#FFFFFF);" value="Sync flow &amp; latency" vertex="1" parent="1">
+        <mxCell id="legend-title" parent="1" style="text;html=1;align=left;verticalAlign=top;fontSize=18;fontStyle=1;fontFamily=Helvetica;fontColor=light-dark(#000000,#FFFFFF);" value="Sync flow &amp; latency" vertex="1">
           <mxGeometry height="30" width="400" x="1510" y="55" as="geometry" />
         </mxCell>
-
-        <mxCell id="legend-container" connectable="0" style="group;fontFamily=Helvetica;" value="" vertex="1" parent="1">
+        <mxCell id="legend-container" connectable="0" parent="1" style="group;fontFamily=Helvetica;" value="" vertex="1">
           <mxGeometry height="560" width="470" x="1510" y="110" as="geometry" />
         </mxCell>
-
-        <mxCell id="step-1-legend" connectable="0" style="group;fontFamily=Helvetica;" value="" vertex="1" parent="legend-container">
-          <mxGeometry height="80" width="470" x="0" y="0" as="geometry" />
+        <mxCell id="step-1-legend" connectable="0" parent="legend-container" style="group;fontFamily=Helvetica;" value="" vertex="1">
+          <mxGeometry height="80" width="470" as="geometry" />
         </mxCell>
-        <mxCell id="step-1-badge" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=22;labelBackgroundColor=none;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;" value="1" vertex="1" parent="step-1-legend">
+        <mxCell id="step-1-badge" parent="step-1-legend" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=22;labelBackgroundColor=none;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;" value="1" vertex="1">
           <mxGeometry height="38" width="40" y="2" as="geometry" />
         </mxCell>
-        <mxCell id="step-1-desc" style="text;html=1;align=left;verticalAlign=top;spacingTop=-4;fontSize=14;labelBackgroundColor=none;whiteSpace=wrap;fontFamily=Helvetica;" value="&lt;div&gt;&lt;b&gt;Change committed (T0)&lt;/b&gt;&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;color: light-dark(rgb(0,0,0), rgb(255,255,255));&quot;&gt;Admin or harness commits a change in AWS Managed AD via the ds-data API or LDAP/LDAPS.&lt;/span&gt;&lt;/div&gt;" vertex="1" parent="step-1-legend">
+        <mxCell id="step-1-desc" parent="step-1-legend" style="text;html=1;align=left;verticalAlign=top;spacingTop=-4;fontSize=14;labelBackgroundColor=none;whiteSpace=wrap;fontFamily=Helvetica;" value="&lt;div&gt;&lt;b&gt;Change committed (T0)&lt;/b&gt;&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;color: light-dark(rgb(0,0,0), rgb(255,255,255));&quot;&gt;Admin or harness commits a change in AWS Managed AD via the ds-data API or LDAP/LDAPS.&lt;/span&gt;&lt;/div&gt;" vertex="1">
           <mxGeometry height="80" width="410" x="52" as="geometry" />
         </mxCell>
-
-        <mxCell id="step-2-legend" connectable="0" style="group;fontFamily=Helvetica;" value="" vertex="1" parent="legend-container">
-          <mxGeometry height="80" width="470" x="0" y="95" as="geometry" />
+        <mxCell id="step-2-legend" connectable="0" parent="legend-container" style="group;fontFamily=Helvetica;" value="" vertex="1">
+          <mxGeometry height="80" width="470" y="95" as="geometry" />
         </mxCell>
-        <mxCell id="step-2-badge" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=22;labelBackgroundColor=none;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;" value="2" vertex="1" parent="step-2-legend">
+        <mxCell id="step-2-badge" parent="step-2-legend" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=22;labelBackgroundColor=none;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;" value="2" vertex="1">
           <mxGeometry height="38" width="40" y="2" as="geometry" />
         </mxCell>
-        <mxCell id="step-2-desc" style="text;html=1;align=left;verticalAlign=top;spacingTop=-4;fontSize=14;labelBackgroundColor=none;whiteSpace=wrap;fontFamily=Helvetica;" value="&lt;div&gt;&lt;b&gt;Periodic read (control plane)&lt;/b&gt;&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;color: light-dark(rgb(0,0,0), rgb(255,255,255));&quot;&gt;Configurable AD sync reads from AD service-to-service inside the managed control plane. Default cycle ~1 hr. No customer VPC in path.&lt;/span&gt;&lt;/div&gt;" vertex="1" parent="step-2-legend">
+        <mxCell id="step-2-desc" parent="step-2-legend" style="text;html=1;align=left;verticalAlign=top;spacingTop=-4;fontSize=14;labelBackgroundColor=none;whiteSpace=wrap;fontFamily=Helvetica;" value="&lt;div&gt;&lt;b&gt;Periodic read (control plane)&lt;/b&gt;&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;color: light-dark(rgb(0,0,0), rgb(255,255,255));&quot;&gt;Configurable AD sync reads from AD service-to-service inside the managed control plane. Default cycle ~1 hr. No customer VPC in path.&lt;/span&gt;&lt;/div&gt;" vertex="1">
           <mxGeometry height="80" width="410" x="52" as="geometry" />
         </mxCell>
-
-        <mxCell id="step-3-legend" connectable="0" style="group;fontFamily=Helvetica;" value="" vertex="1" parent="legend-container">
-          <mxGeometry height="80" width="470" x="0" y="200" as="geometry" />
+        <mxCell id="step-3-legend" connectable="0" parent="legend-container" style="group;fontFamily=Helvetica;" value="" vertex="1">
+          <mxGeometry height="80" width="470" y="200" as="geometry" />
         </mxCell>
-        <mxCell id="step-3-badge" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=22;labelBackgroundColor=none;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;" value="3" vertex="1" parent="step-3-legend">
+        <mxCell id="step-3-badge" parent="step-3-legend" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=22;labelBackgroundColor=none;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;" value="3" vertex="1">
           <mxGeometry height="38" width="40" y="2" as="geometry" />
         </mxCell>
-        <mxCell id="step-3-desc" style="text;html=1;align=left;verticalAlign=top;spacingTop=-4;fontSize=14;labelBackgroundColor=none;whiteSpace=wrap;fontFamily=Helvetica;" value="&lt;div&gt;&lt;b&gt;Write to identity store (T1)&lt;/b&gt;&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;color: light-dark(rgb(0,0,0), rgb(255,255,255));&quot;&gt;Change appears in the IDC identity store. Observed propagation 30 min to 2 hr; new identities ~3 hr. Total latency = T1 - T0.&lt;/span&gt;&lt;/div&gt;" vertex="1" parent="step-3-legend">
+        <mxCell id="step-3-desc" parent="step-3-legend" style="text;html=1;align=left;verticalAlign=top;spacingTop=-4;fontSize=14;labelBackgroundColor=none;whiteSpace=wrap;fontFamily=Helvetica;" value="&lt;div&gt;&lt;b&gt;Write to identity store (T1)&lt;/b&gt;&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;color: light-dark(rgb(0,0,0), rgb(255,255,255));&quot;&gt;Change appears in the IDC identity store. Observed propagation 30 min to 2 hr; new identities ~3 hr. Total latency = T1 - T0.&lt;/span&gt;&lt;/div&gt;" vertex="1">
           <mxGeometry height="80" width="410" x="52" as="geometry" />
         </mxCell>
-
-        <mxCell id="step-4-legend" connectable="0" style="group;fontFamily=Helvetica;" value="" vertex="1" parent="legend-container">
-          <mxGeometry height="80" width="470" x="0" y="305" as="geometry" />
+        <mxCell id="step-4-legend" connectable="0" parent="legend-container" style="group;fontFamily=Helvetica;" value="" vertex="1">
+          <mxGeometry height="80" width="470" y="305" as="geometry" />
         </mxCell>
-        <mxCell id="step-4-badge" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=22;labelBackgroundColor=none;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;" value="4" vertex="1" parent="step-4-legend">
+        <mxCell id="step-4-badge" parent="step-4-legend" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#007CBD;strokeColor=default;fontColor=#FFFFFF;fontStyle=1;fontSize=22;labelBackgroundColor=none;fontFamily=Helvetica;shadow=1;glass=0;strokeWidth=2;" value="4" vertex="1">
           <mxGeometry height="38" width="40" y="2" as="geometry" />
         </mxCell>
-        <mxCell id="step-4-desc" style="text;html=1;align=left;verticalAlign=top;spacingTop=-4;fontSize=14;labelBackgroundColor=none;whiteSpace=wrap;fontFamily=Helvetica;" value="&lt;div&gt;&lt;b&gt;Downstream effect&lt;/b&gt;&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;color: light-dark(rgb(0,0,0), rgb(255,255,255));&quot;&gt;Access is only usable after the identity has synced: permission set assignment, console login, or app access.&lt;/span&gt;&lt;/div&gt;" vertex="1" parent="step-4-legend">
+        <mxCell id="step-4-desc" parent="step-4-legend" style="text;html=1;align=left;verticalAlign=top;spacingTop=-4;fontSize=14;labelBackgroundColor=none;whiteSpace=wrap;fontFamily=Helvetica;" value="&lt;div&gt;&lt;b&gt;Downstream effect&lt;/b&gt;&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;color: light-dark(rgb(0,0,0), rgb(255,255,255));&quot;&gt;Access is only usable after the identity has synced: permission set assignment, console login, or app access.&lt;/span&gt;&lt;/div&gt;" vertex="1">
           <mxGeometry height="80" width="410" x="52" as="geometry" />
         </mxCell>
-
-        <mxCell id="legend-note" style="text;html=1;align=left;verticalAlign=top;spacingTop=-4;fontSize=12;fontStyle=2;labelBackgroundColor=none;whiteSpace=wrap;fontFamily=Helvetica;fontColor=light-dark(#333333,#D4D4D4);" value="Dominant latency term is the periodic IDC sync cycle (step 2 to 3). DC replication and customer VPC/SG/DNS are not on this path." vertex="1" parent="legend-container">
+        <mxCell id="legend-note" parent="legend-container" style="text;html=1;align=left;verticalAlign=top;spacingTop=-4;fontSize=12;fontStyle=2;labelBackgroundColor=none;whiteSpace=wrap;fontFamily=Helvetica;fontColor=light-dark(#333333,#D4D4D4);" value="Dominant latency term is the periodic IDC sync cycle (step 2 to 3). DC replication and customer VPC/SG/DNS are not on this path." vertex="1">
           <mxGeometry height="60" width="440" x="10" y="410" as="geometry" />
         </mxCell>
-
       </root>
     </mxGraphModel>
   </diagram>

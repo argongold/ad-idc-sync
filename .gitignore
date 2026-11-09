@@ -45,3 +45,8 @@ aws-credentials*
 # ---- Test output ----
 *.csv
 *.log
+
+# ---- draw.io editor backup / lock files ----
+.$*.drawio.bkp
+*.drawio.bkp
+.$*.dtmp

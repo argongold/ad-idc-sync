@@ -45,18 +45,7 @@ The diagram below visualizes the sync path from §2.1, highlighting that the **c
 
 Source file: [`docs/ad-idc-sync-architecture.drawio`](docs/ad-idc-sync-architecture.drawio) (open with [draw.io / diagrams.net](https://app.diagrams.net)).
 
-```
-                                  ┌──────────── AWS Cloud · Region eu-west-1 ────────────┐
-                                  │   ┌──── AWS Managed Control Plane (no customer VPC) ──┐
- ┌───────────┐   1  commit        │   │                                                   │
- │ AD Admin /  │────────────────▶ │ AWS Mgd  │  2 periodic read  │ Configurable │  3 write │
- │ Harness     │  (ds-data/LDAP)   │ MS AD    │─────────────────▶│ AD Sync      │─────────▶ IDC Identity Store
- └───────────┘   T0               │ (source) │  service-to-svc   │ (~1 hr cycle)│  T1       │        │
-                                  │   └───────────────────────────────────────────────────┘        │ 4 access usable
-                                  └────────────────────────────────────────────────────────────────┘────────▶ Downstream
-                                                                                                                (assignment /
-                                                                                                                 console login)
-```
+![AD to IAM Identity Center sync architecture: a change committed in AWS Managed AD is read by the configurable AD sync inside the AWS managed control plane and written to the IDC identity store, enabling downstream access.](docs/ad-idc-sync-architecture.png)
 
 **Flow:** (1) change committed in AD at **T0** → (2) IDC configurable AD sync reads from AD service-to-service on its periodic cycle (~1 hr default) → (3) change written to the IDC identity store at **T1** (propagation 30 min–2 hr; new identities ~3 hr) → (4) access becomes usable (permission set assignment / console login / app access). Total latency = **T1 − T0**. DC replication and customer VPC/SG/DNS are **not** on this path.
 
@@ -194,3 +183,4 @@ _To be populated as experiments run._
 | 2026-11-09 | Initial document: objective, environment, documented timing table, methodology, testing strategy. |
 | 2026-11-09 | Added §2.2 Networking scope — clarifies VPC/subnet/SG/DNS are a harness prerequisite, not a latency factor, and out of scope for results. |
 | 2026-11-09 | Added §2.2 Architecture diagram (`docs/ad-idc-sync-architecture.drawio` + ASCII overview); networking scope renumbered to §2.3. |
+| 2026-11-09 | Embedded rendered diagram PNG (`docs/ad-idc-sync-architecture.png`) in §2.2, replacing the ASCII overview; updated `.drawio` source. |
