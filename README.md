@@ -150,11 +150,13 @@ A self-contained harness to be ported to the sandboxed system that:
 - Triggered refresh (login, re-assignment) vs. waiting for the periodic cycle.
 - Time of day (to sample different points in the cycle).
 
-### 6.4 Open decisions (to finalize before scripting)
+### 6.4 Open decisions (resolved)
 
-- **Test box OS:** Windows (PowerShell AD module) vs. Linux (`ldapmodify`) for the AD-change side — _TBD_.
-- **Script makes the change vs. poll-only** (cleaner T0 if the script makes the change) — _TBD_.
-- **Language:** Python/boto3 (preferred, cross-platform, clean CSV) vs. bash + AWS CLI — _TBD_.
+T0 trigger/capture options are analysed in [`docs/t0-design-options.md`](docs/t0-design-options.md). **Decision: Option A — `ds-data` API, script-driven.**
+
+- **Test box OS:** **Linux** — `ds-data` is a plain AWS API call needing no domain join. (Windows/PowerShell only if the Option B LDAP variant is exercised.)
+- **Script makes the change vs. poll-only:** **Script makes the change** — cleaner, server-sourced T0 and repeatable runs.
+- **Language:** **Python / boto3** — cross-platform, clean CSV, shared tooling with the `identitystore` polling side.
 
 ## 7. Results
 
@@ -184,3 +186,4 @@ _To be populated as experiments run._
 | 2026-11-09 | Added §2.2 Networking scope — clarifies VPC/subnet/SG/DNS are a harness prerequisite, not a latency factor, and out of scope for results. |
 | 2026-11-09 | Added §2.2 Architecture diagram (`docs/ad-idc-sync-architecture.drawio` + ASCII overview); networking scope renumbered to §2.3. |
 | 2026-11-09 | Embedded rendered diagram PNG (`docs/ad-idc-sync-architecture.png`) in §2.2, replacing the ASCII overview; updated `.drawio` source. |
+| 2026-11-09 | Resolved §6.4 open decisions to Option A (`ds-data`, script-driven, Linux, Python/boto3); added `docs/t0-design-options.md`. |
