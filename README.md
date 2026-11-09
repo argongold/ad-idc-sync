@@ -138,8 +138,12 @@ A self-contained harness to be ported to the sandboxed system that:
 - `identitystore get-user-id` / `describe-user`
 - `sso-admin` for assignment-related checks
 
+T1 detection options (polling vs. push), the match predicate, and the confirmed EventBridge `aws.identitystore` event path are analysed in [`docs/t1-polling-design-options.md`](docs/t1-polling-design-options.md). **Decision: active `identitystore` polling is the authoritative T1, with EventBridge → Lambda as parallel corroboration.**
+
 **Passive evidence:**
+- **EventBridge** `aws.identitystore` events (User/Group/GroupMembership Created/Updated/Deleted) on the default event bus — push notification of identity-store changes, carrying the change time and request ID. Delivery is at-least-once and not time-guaranteed, so it corroborates rather than replaces polling.
 - **CloudTrail** events from `sso-directory.amazonaws.com`, `identitystore.amazonaws.com`, `ds.amazonaws.com` — show when IDC actually updated its store and when sync cycles ran.
+- **Configurable AD sync error logs** (CloudWatch/S3/Firehose) — explain a change that never appears (e.g. username conflict, expired AD credentials).
 - **Console** sync status / last-sync indicators (Directory Service and IDC).
 
 ### 6.3 Factors to vary
@@ -187,3 +191,4 @@ _To be populated as experiments run._
 | 2026-11-09 | Added §2.2 Architecture diagram (`docs/ad-idc-sync-architecture.drawio` + ASCII overview); networking scope renumbered to §2.3. |
 | 2026-11-09 | Embedded rendered diagram PNG (`docs/ad-idc-sync-architecture.png`) in §2.2, replacing the ASCII overview; updated `.drawio` source. |
 | 2026-11-09 | Resolved §6.4 open decisions to Option A (`ds-data`, script-driven, Linux, Python/boto3); added `docs/t0-design-options.md`. |
+| 2026-11-09 | Added `docs/t1-polling-design-options.md` (T1 detection: polling + EventBridge `aws.identitystore`); confirmed sync cadence is not configurable; linked from §6.2. |
