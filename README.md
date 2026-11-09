@@ -39,6 +39,21 @@ AD change committed
 
 The **IAM Identity Center periodic sync cycle is the dominant latency term.** DC replication is internal to AWS Managed AD and cannot be tuned.
 
+### 2.2 Networking scope (harness prerequisite, not a latency factor)
+
+VPC, subnet, security group, and DNS settings **do not affect the sync latency being measured.** The IAM Identity Center sync reads from AWS Managed AD service-to-service inside the AWS managed control plane — it does not traverse this account's VPC, security groups, or route tables. Network configuration therefore cannot change *how long* a change takes to propagate and is **out of scope for the latency results**.
+
+Networking only matters for the **test harness side** — i.e. whether the test box can make and observe changes:
+
+- **Making the AD change (T0) over LDAP/LDAPS or the PowerShell AD module** — traffic goes to the domain controllers' private IPs in the directory's VPC, so this path requires:
+  - The test box in a subnet routed to the directory's subnets.
+  - Security groups allowing **LDAP 389 / LDAPS 636** (plus Kerberos/DNS if domain-joined) to the DC ENIs.
+  - **DNS** resolving the AD domain name to the DC IPs (point the resolver at the directory's DNS IPs, or use a Route 53 Resolver endpoint / DHCP option set). This is the most common gotcha.
+- **Making the AD change via the `ds-data` API (AWS CLI)** — just an AWS API call; needs IAM permissions and reachability to the AWS endpoint, **no VPC/DNS/SG setup**. Choosing this path (see §6.4) sidesteps the networking prerequisites entirely.
+- **Observing the IDC side (T1)** — pure AWS API calls (`identitystore`, `sso-admin`, CloudTrail); only IAM creds and egress to AWS endpoints (or interface VPC endpoints) are needed. No VPC/SG/DNS dependency.
+
+**Bottom line:** confirm DNS-to-DC resolution and LDAP(S) SG rules once *if* the harness changes AD over LDAP; otherwise networking is irrelevant to the measurement.
+
 ## 3. Documented Sync Timing (AWS Baseline)
 
 Source: *How configurable AD sync works* — AWS IAM Identity Center User Guide.
@@ -156,3 +171,4 @@ _To be populated as experiments run._
 | Date | Change |
 |------|--------|
 | 2026-11-09 | Initial document: objective, environment, documented timing table, methodology, testing strategy. |
+| 2026-11-09 | Added §2.2 Networking scope — clarifies VPC/subnet/SG/DNS are a harness prerequisite, not a latency factor, and out of scope for results. |
