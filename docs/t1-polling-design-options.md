@@ -1,103 +1,119 @@
 # T1 — Detecting the Change in the IDC Identity Store
 
-> Companion to the main [README](../README.md) (§5 Methodology, §6.2 Test harness design) and to [`t0-design-options.md`](t0-design-options.md).
-> **Decision:** active `identitystore` polling is the **authoritative T1**; EventBridge (`aws.identitystore`) → Lambda is a **parallel, push-based corroboration**; AD-sync error logging is enabled as **passive evidence**.
+> Companion to the main [README](../README.md) (§5 Methodology, §6.2 Test harness design), [`t0-design-options.md`](t0-design-options.md) and [`harness-design.md`](harness-design.md).
+> **Decision:** a **scheduled poller Lambda** polls the `identitystore` API every **1 minute** and records the authoritative **T1**. An **EventBridge (`aws.identitystore`) → recorder Lambda** captures a push-based T1 in parallel as corroboration. AD-sync error logging is enabled as passive evidence.
 
-**T1** is the moment the change is **first visible in the IAM Identity Center identity store**. Total latency = `T1 − T0`; the IDC share = `T1 − T_ad`. Because the sync cycle is periodic, T1 precision matters: the measurement error is bounded by how we detect it.
+**T1** is the moment the change is **first visible in the IAM Identity Center identity store**. Latency = `T1 − T0`, where T0 is the AD-side server timestamp (see the T0 doc), so this is the IDC share of the end-to-end time.
 
-The findings below were verified against the live AWS IAM Identity Center User Guide on 2026-11-09 (see [References](#references)).
+Findings about AWS behaviour were verified against the live AWS IAM Identity Center User Guide on 2026-11-09 (see [References](#references)).
 
 ---
 
-## 1. Detection source — where T1 is observed
+## 1. Why polling runs in AWS, not in the script
 
-### Option 1A — `identitystore` APIs (active polling) — **primary**
+Assumed-role credentials last about an hour, but an observation can take 3+ hours (new identities sync "every three hours or so"). A local polling loop would lose its credentials, and would also depend on a workstation staying awake for hours. Polling therefore runs in a **Lambda invoked every minute**; the script only needs credentials for the few minutes it takes to arm a run and change AD. A single Lambda cannot loop for 3+ hours (15-minute maximum), so the schedule — not a long-running loop — provides the continuity.
 
-Poll the identity store directly; T1 = first poll where the change is visible.
+---
+
+## 2. Detection source — where T1 is observed
+
+### Option 1A — `identitystore` API polling — **primary**
+
+The poller Lambda checks the identity store each tick; T1 = first tick where the change is visible.
 
 | Scenario | Read call | T1 predicate |
 |----------|-----------|--------------|
-| Attribute change | `DescribeUser` (resolve id via `GetUserId`) | returned attribute equals the new sentinel value |
+| Attribute change | `DescribeUser` (id via `GetUserId`) | returned attribute equals the new sentinel value |
 | Group add | `ListGroupMemberships` / `IsMemberInGroups` | membership present |
 | Group remove | `ListGroupMemberships` / `IsMemberInGroups` | membership absent |
 | New user into scope | `GetUserId` by username | first successful resolution |
 | Deletion | `GetUserId` / `DescribeUser` | returns not-found |
 
-- **Pros:** authoritative (it is the store under test); matches the §6.2 definition of T1; same boto3 tooling as the T0 write side.
-- **Cons:** resolution bounded by poll cadence; each scenario needs the right read call + comparison.
+- **Pros:** authoritative (it is the store under test); matches the T1 definition; independent of laptop and credential lifetime.
+- **Cons:** resolution bounded by the poll interval (§4); each scenario needs the right read call and comparison.
 
 ### Option 1B — EventBridge `aws.identitystore` events (push) — **parallel corroboration**
 
-**Confirmed supported.** IAM Identity Center Identity Store emits events to the **default event bus** in the account+Region where the instance is enabled (org instance → management account). Create an EventBridge rule matching event source `aws.identitystore`, target a Lambda, and record the event.
+**Confirmed supported.** IAM Identity Center Identity Store emits events to the **default event bus** in the account and Region where the instance is enabled (org instance → management account). An EventBridge rule matching event source `aws.identitystore` targets the **recorder Lambda**.
 
-- **Event types (`detail-type`):** `User Created`, `User Updated`, `User Deleted`, `Group Created`, `Group Updated`, `Group Deleted`, `GroupMembership Created`, `GroupMembership Deleted`, plus `IdentityStore Created/Updated/Deleted`. Covers all five README §6.1 scenarios.
-- **Event contents:** identity store ID; IDC instance ARNs; the changed object's ID/ARN (membership events include both user and group IDs/ARNs); the **request ID**; and **the time of the change** and the Region where the event was sent.
-- **Use the event's change-time field as the event-based T1** (not the Lambda receive time).
+- **Event types (`detail-type`):** `User Created/Updated/Deleted`, `Group Created/Updated/Deleted`, `GroupMembership Created/Deleted`, plus `IdentityStore Created/Updated/Deleted`. Covers all five README §6.1 scenarios.
+- **Event contents:** identity store ID; IDC instance ARNs; the changed object's ID/ARN (membership events include both user and group); the **request ID**; and **the time of the change** plus the Region.
+- The recorder stores the event's **change-time field** as `t1_event` (not Lambda receive time).
 
-**Documented limitations (why this is corroboration, not the sole source):**
-- **At-least-once, possibly out of order** — "You might receive an event more than once, and events might not arrive in the order in which the changes happened." Make the Lambda idempotent.
-- **Delivery time is not guaranteed** — AWS explicitly recommends periodically comparing against the Identity Store API "in addition to processing events."
-- **Events don't say what changed** — no attributes in the payload; `Updated` events don't describe the change. Must call `DescribeUser` / `DescribeGroup` / `DescribeGroupMembership` to confirm it is *our* sentinel value.
-- **Forward-looking only** — delivery starts after the rule exists; no backfill. Set the rule up before a run.
-- **Not 1:1 with CloudTrail** — an event records a *change to the store*; CloudTrail records an *API call*.
+**Documented limitations — why this corroborates rather than replaces polling:**
+- **At-least-once, possibly out of order** → the recorder must be idempotent.
+- **Delivery time is not guaranteed** → AWS recommends comparing against the Identity Store API in addition to processing events.
+- **No attributes in the payload; `Updated` events do not say what changed** → the poller (via `DescribeUser` etc.) remains the authority on *what* changed.
+- **Forward-looking only** → the rule must exist before a run; no backfill. The recorder is part of the same Service Catalog product, so it is in place before any run.
+- **Not 1:1 with CloudTrail** → an event records a change to the store; CloudTrail records an API call.
+- **Matching:** events carry object IDs and a request ID but no run ID, so the recorder matches by target object ID among active runs.
 
 ### Option 1C — `sso-admin` / downstream access — **separate metric**
 
-Assignment success or console/app access. This is T1 **plus** assignment latency — a different measurement (the README §6.1 scenario-4 "access only after sync" constraint). Track separately, not as T1.
+Assignment success or console/app access is T1 **plus** assignment latency — a different measurement. Tracked separately, not as T1.
 
 ---
 
-## 2. Polling cadence (for Option 1A)
+## 3. Arming and the baseline
 
-- **Fixed short interval (30–60 s):** simple; bounds T1 error to the interval. Over a 2–3 hr wait this is well within API limits. **Chosen default.**
-- **Adaptive/backoff:** coarse early, tighten near the expected window. Revisit only if API volume becomes a concern.
+Polling starts **before** the AD change. When a run is created as `PENDING`, the poller's next tick captures a **baseline** — the pre-change state of the object in the identity store — validates it against the scenario's precondition, and sets the run to `ARMED` in a single conditional update. The script waits for `ARMED` before touching AD.
 
-Record the actual poll timestamp so T1 error is explicit.
-
----
-
-## 3. Match predicate & correctness
-
-- **Unique sentinel per run** (e.g. `title = t0-20261109T165700Z`) so a prior run's state is never mistaken for the current one. Single most important choice for clean matching.
-- **Attribute scope guard:** only attributes in *Attributes for access control* sync (README §4). A non-scoped attribute will never appear — don't poll forever on it.
-- **Eventual consistency:** optionally require the value stable across two consecutive polls before locking T1 (trades a little latency for robustness).
-- **ID resolution:** the store assigns its own `UserId`/`GroupId`; resolve from the AD-sourced username. For new-user runs, treat "not yet resolvable" as keep-polling, not an error.
-- **Clock discipline:** stamp every poll in UTC from the same NTP-synced box used for T0.
-- **Pagination/throttling:** handle `NextToken` and exponential backoff so a retry does not skew the poll timestamp.
+The baseline (a) validates the starting state (a "remove" or "delete" run must begin with the object present, or a missing object would read as an instant T1), and (b) ensures T1 is reported only when the state differs from the baseline in the expected way, so leftovers from earlier runs cannot be mistaken for the current change. Full lifecycle in [`harness-design.md`](harness-design.md) §3.
 
 ---
 
-## 4. Termination & logging
+## 4. Polling cadence and measurement error
 
-- **Timeout:** cap each run (e.g. 4 hr, comfortably past the ~3 hr new-identity window); log a "not observed" result rather than hanging.
-- **CSV per run (README §6.2):** scenario, run-id, sentinel, T0, T_ad, T1 (poll), T1 (event), poll interval, time-into-cycle, `T1−T0`, `T1−T_ad`, outcome (observed / timeout). Feeds the §7 min/median/p95/max table.
+- **Interval: 1 minute** (EventBridge Scheduler or rate rule → poller Lambda). Accepted for this investigation.
+- The true T1 lies between the last tick that did **not** see the change and the first tick that did. The poller stores both: `t1_lower_bound_epoch` and `t1_poll_epoch`. Error is at most ~60 s, under 3% of the shortest documented window (30 min).
+- Derived values, computed by the poller in the same update that records T1: `idc_share_sec = t1_poll_epoch − t_ad_epoch` (upper bound) and `idc_share_lower_sec = t1_lower_bound_epoch − t_ad_epoch`. If `t_ad_epoch` is not yet present (e.g. deletions, whose T0 comes from CloudTrail) the derived fields are skipped and filled in by the analysis. Raw timestamps remain the source of truth.
+- Sub-minute resolution, if ever needed, would require a different mechanism (e.g. a Step Functions loop); not required now.
 
 ---
 
-## 5. Passive evidence — configurable AD sync error logs
+## 5. Match predicate and correctness
+
+- **Unique sentinel per run** (e.g. `title = t0-20261110T101500Z-a3f9`) so a prior run's state is never mistaken for the current one.
+- **Attribute scope guard:** only attributes in *Attributes for access control* sync (README §4). A non-scoped attribute never appears — verify the chosen attribute is in scope first.
+- **Eventual consistency:** optionally require the value stable across two consecutive ticks before locking T1 (adds one tick of latency); deferred.
+- **ID resolution:** the store assigns its own `UserId` / `GroupId`; resolve from the AD-sourced username. For new-user runs, "not yet resolvable" means keep polling, not error.
+- **Idempotent, conditional writes:** every poller/recorder update is conditional on the expected prior state, so duplicate ticks or duplicate events are harmless.
+- **Pagination/throttling:** handle `NextToken` and back off on throttling.
+
+---
+
+## 6. Termination and results
+
+- **Timeout:** each run has a `deadline` (default 4 hr, past the ~3 hr new-identity window). Past it the poller records `TIMEOUT` rather than leaving the run open.
+- **End states:** `OBSERVED`, `TIMEOUT`, `INVALID_BASELINE` (starting state wrong), `ABORTED` (the AD change failed). All are retained and visible in the analysis.
+- **Results** live in the DynamoDB run record (schema in [`harness-design.md`](harness-design.md) §4), queryable per scenario through the `by-scenario` index; they feed the README §7 min / median / p95 / max table.
+
+---
+
+## 7. Passive evidence — configurable AD sync error logs
 
 **Confirmed supported.** Enable per-sync-profile error logging (IDC console → Settings → Identity source → Actions → Manage logs) to CloudWatch Logs, S3, or Firehose. Fields include `sync_profile_name`, `error_code`, `error_message`, `sync_source` (directory ARN + domain), `sync_target` (identity store ARN), `source_entity_id` (SID), `source_entity_type`, and `eventTimestamp`.
 
-Not a latency signal, but explains a change that never appears (apparent infinite T1) — e.g. `ConflictError` (non-unique username) or `InvalidDirectoryCredentials` (expired AD password). Worth enabling during the experiment. (Note: logging is billed as vended logs.)
+Not a latency signal, but it explains a change that never appears (an apparent infinite T1) — e.g. `ConflictError` (non-unique username) or `InvalidDirectoryCredentials` (expired AD password). Enable during the experiment; logging is billed as vended logs.
 
 ---
 
-## 6. Sync cadence is NOT configurable
+## 8. Sync cadence is NOT configurable
 
 **Confirmed against current docs.** "Configurable AD sync" refers to *what* syncs, not *how often*:
 
-- **Configurable:** sync scope (which users/groups), attribute mappings (the access-control subset), pause/resume, and error-log destinations.
-- **Fixed (not tunable):** the cycle cadence — updates "**every hour ... by default**" with "**30 minutes to 2 hours**" propagation; creation / newly scoped identities "**every three hours or so**." There is no documented setting to change these intervals.
+- **Configurable:** sync scope, attribute mappings (the access-control subset), pause/resume, and error-log destinations.
+- **Fixed:** updates "**every hour ... by default**" with "**30 minutes to 2 hours**" propagation; creation / newly scoped identities "**every three hours or so**." No documented setting changes these intervals.
 
-Implication: the dominant latency term (README §2.1) is a fixed service behavior to be *measured*, not tuned. This validates the measurement-first methodology.
+The dominant latency term (README §2.1) is therefore a fixed service behaviour to be *measured*, not tuned.
 
 ---
 
 ## Chosen design (summary)
 
-1. **Primary T1:** active `identitystore` polling at a fixed 30–60 s cadence, unique sentinel per run, scenario-specific predicates, optional two-consecutive-read confirmation, 4 hr timeout.
-2. **Parallel:** EventBridge `aws.identitystore` → idempotent Lambda recording event change-time + request-id to a results store; reconcile against the poll-based T1 (AWS recommends this belt-and-suspenders approach).
-3. **Passive:** enable configurable AD sync error logging.
+1. **Primary T1:** scheduled poller Lambda, 1-minute interval, unique sentinel per run, scenario-specific predicates, baseline captured and validated before the AD change, bounds recorded (`t1_lower_bound`, `t1_poll`), 4 hr deadline.
+2. **Parallel:** EventBridge `aws.identitystore` → idempotent recorder Lambda writing `t1_event` and the request ID to the same run record; reconciled against the poll-based T1.
+3. **Passive:** configurable AD sync error logging enabled.
 4. **Separate metric:** downstream assignment/login latency via `sso-admin`, not conflated with T1.
 
 ---

@@ -1,7 +1,7 @@
 # AWS Managed AD → IAM Identity Center Sync Time Investigation
 
 > **Status:** In progress
-> **Last updated:** 2026-11-09
+> **Last updated:** 2026-11-10
 > **Owner:** _(add name)_
 
 ## 1. Objective
@@ -23,7 +23,7 @@ The goal is to:
 | Sync method | Configurable AD sync (current method for AD-connected IDC) |
 | On-prem AD trust | **None** — trust relationships empty (verified in Directory Service console → Networking & security → Trust relationships) |
 | Identity source | User and group objects live **directly** in AWS Managed Microsoft AD |
-| Test execution | Sandboxed on a separate system; test scripts to be ported there |
+| Test execution | Standalone Python/boto3 script run from a workstation with short-lived assumed-role credentials; all AWS-side harness resources (DynamoDB, Lambdas, EventBridge, IAM) deployed as one Service Catalog product in eu-west-1 — see [`docs/harness-design.md`](docs/harness-design.md) |
 
 ### 2.1 Simplified sync path
 
@@ -104,7 +104,7 @@ total latency = (time from change until next cycle starts)  +  (cycle processing
 
 1. **Establish cycle boundaries.** Determine when sync cycles actually run by observing CloudTrail activity from IAM Identity Center directory / identity-store sources in eu-west-1. Map the cadence and offset so each latency measurement can be expressed as *time-into-cycle* + *cycle-processing-time*.
 2. **Measure each change type across many cycles** (15–20 runs, varied times of day). Report **min / median / p95 / max** against the documented windows.
-3. **Separate the sub-layers:** timestamp when the change is visible on the AWS Managed AD side (`ds-data` / LDAP) vs. when it appears in the identity store (`identitystore` APIs). The gap is the Identity Center share.
+3. **Use an AD-side T0.** Take T0 from the AD server's own timestamp for the change (`WhenChanged` via `ds-data`), not the workstation clock, and compare it with when the change appears in the identity store (`identitystore` APIs). `T1 − T0` is then the Identity Center share.
 4. **Report** per-change-type latency table, comparison to documented behavior, and escalate anomalies to AWS Support with timestamps, directory ID, and IDC instance ARN.
 
 ## 6. Testing Strategy
@@ -116,33 +116,34 @@ total latency = (time from change until next cycle starts)  +  (cycle processing
 | 1 | Attribute change | Update an attribute (e.g. `title` / `displayName`) on an in-scope user | 30 min – 2 hr (one sync cycle) |
 | 2 | Group membership add | Add an existing in-scope user to an existing in-scope group | 30 min – 2 hr |
 | 3 | Group membership remove | Remove that user from the group | 30 min – 2 hr |
-| 4 | New user into sync scope | Add a new user to the sync scope | ~3 hr |
+| 4 | New user into sync scope | Create a new user and add it to the existing in-scope sync group | ~3 hr for newly synced identities per docs; the path for a new member of an in-scope group may instead be the hourly cycle — to be measured |
 | 5 | Deletion | Delete a user/group from source AD | Next sync cycle |
 
 ### 6.2 Test harness design
 
-A self-contained harness to be ported to the sandboxed system that:
+Full design in [`docs/harness-design.md`](docs/harness-design.md). In short:
 
-1. Makes a timestamped change in AD (or records T0 when the change is made manually).
-2. Polls the IAM Identity Center identity store until the change appears, recording T1.
-3. Logs latency and time-into-cycle to CSV across many runs.
+- A **standalone Python/boto3 script** (workstation, short-lived assumed-role credentials) creates a run record, waits for the poller to arm it, makes the change via the `ds-data` API, records the AD-side timestamp (**T0**), and exits.
+- A **Service Catalog product** deploys everything AWS-side: a **DynamoDB** run table, a **poller Lambda** (invoked every 1 minute) that captures the pre-change **baseline** and then detects **T1** by polling `identitystore`, an **EventBridge → recorder Lambda** that captures a push-based T1 for corroboration, and the IAM roles.
+- Polling runs in AWS because assumed-role credentials last about an hour while an observation can take 3+ hours.
+
+**Run lifecycle:** `PENDING` (script creates record) → `ARMED` (poller captured and validated the baseline) → script changes AD → `OBSERVED` (poller recorded T1) — or `TIMEOUT` / `INVALID_BASELINE` / `ABORTED`. The script never changes AD until the run is `ARMED`.
 
 **Measurement points:**
-- **T0** — change committed in AD. Capture in UTC (`Get-Date -AsUTC` on Windows, or UTC timestamp at `ldapmodify` time).
-- **T_ad** — change visible on the AWS Managed AD side (LDAP / `ds-data`).
-- **T1** — change first visible in the IDC identity store (`identitystore` API).
-- **Latency (total)** = T1 − T0. **IDC share** = T1 − T_ad.
+- **T0** — the change committed in AD, taken from the **AD server-side timestamp** (`WhenChanged` via `ds-data`; CloudTrail `eventTime` for deletions). The workstation clock is logged as a sanity check only. See [`docs/t0-design-options.md`](docs/t0-design-options.md).
+- **T1** — the change first visible in the IDC identity store (`identitystore` API), recorded by the poller (`t1_poll`), with the previous negative poll stored as a lower bound (`t1_lower_bound`). `t1_event` is the EventBridge-based corroborating value.
+- **Latency** = T1 − T0, which is the Identity Center share. With 1-minute polling the error is at most ~60 s. See [`docs/t1-polling-design-options.md`](docs/t1-polling-design-options.md).
 
 **Polling side APIs (read):**
-- `identitystore list-group-memberships`
+- `identitystore list-group-memberships` / `is-member-in-groups`
 - `identitystore get-user-id` / `describe-user`
-- `sso-admin` for assignment-related checks
+- `sso-admin` for assignment-related checks (separate downstream metric, not T1)
 
-T1 detection options (polling vs. push), the match predicate, and the confirmed EventBridge `aws.identitystore` event path are analysed in [`docs/t1-polling-design-options.md`](docs/t1-polling-design-options.md). **Decision: active `identitystore` polling is the authoritative T1, with EventBridge → Lambda as parallel corroboration.**
+**Results store:** one DynamoDB item per run (partition key `run_id`; GSI `by-scenario` on `scenario` + `created_at`), holding the raw timestamps, the baseline, and derived fields. Raw timestamps are the source of truth.
 
 **Passive evidence:**
 - **EventBridge** `aws.identitystore` events (User/Group/GroupMembership Created/Updated/Deleted) on the default event bus — push notification of identity-store changes, carrying the change time and request ID. Delivery is at-least-once and not time-guaranteed, so it corroborates rather than replaces polling.
-- **CloudTrail** events from `sso-directory.amazonaws.com`, `identitystore.amazonaws.com`, `ds.amazonaws.com` — show when IDC actually updated its store and when sync cycles ran.
+- **CloudTrail** events from `sso-directory.amazonaws.com`, `identitystore.amazonaws.com`, `ds.amazonaws.com` (also the event source for `ds-data` API calls, e.g. `DeleteUser`) — show when IDC actually updated its store and when sync cycles ran; also the T0 source for deletions.
 - **Configurable AD sync error logs** (CloudWatch/S3/Firehose) — explain a change that never appears (e.g. username conflict, expired AD credentials).
 - **Console** sync status / last-sync indicators (Directory Service and IDC).
 
@@ -154,13 +155,17 @@ T1 detection options (polling vs. push), the match predicate, and the confirmed 
 - Triggered refresh (login, re-assignment) vs. waiting for the periodic cycle.
 - Time of day (to sample different points in the cycle).
 
-### 6.4 Open decisions (resolved)
+### 6.4 Design decisions (resolved)
 
-T0 trigger/capture options are analysed in [`docs/t0-design-options.md`](docs/t0-design-options.md). **Decision: Option A — `ds-data` API, script-driven.**
+T0 trigger/capture options are analysed in [`docs/t0-design-options.md`](docs/t0-design-options.md); T1 detection in [`docs/t1-polling-design-options.md`](docs/t1-polling-design-options.md); the overall harness (components, run lifecycle, DynamoDB record, Service Catalog product) in [`docs/harness-design.md`](docs/harness-design.md).
 
-- **Test box OS:** **Linux** — `ds-data` is a plain AWS API call needing no domain join. (Windows/PowerShell only if the Option B LDAP variant is exercised.)
-- **Script makes the change vs. poll-only:** **Script makes the change** — cleaner, server-sourced T0 and repeatable runs.
-- **Language:** **Python / boto3** — cross-platform, clean CSV, shared tooling with the `identitystore` polling side.
+- **AD change:** **`ds-data` API, script-driven (Option A)** — standalone Python/boto3 script on a Linux workstation; `ds-data` is a plain AWS API call needing no domain join. (Windows/PowerShell only if the Option B LDAP variant is exercised.)
+- **T0:** the **AD server-side timestamp** (`WhenChanged`; CloudTrail `eventTime` for deletions). The workstation clock is a sanity check only.
+- **T1:** a **scheduled poller Lambda** (every 1 minute) polling `identitystore`, armed with a validated baseline *before* the AD change; EventBridge `aws.identitystore` → recorder Lambda as parallel corroboration.
+- **Why polling is in AWS:** assumed-role credentials last about an hour; observations can take 3+ hours.
+- **Deployment:** AWS-side resources as **one Service Catalog product**; the script is separate and not part of it.
+- **Polling interval:** **1 minute** (error ≤ ~60 s, under 3% of the shortest documented window).
+- **Run record:** DynamoDB, partition key `run_id` (scenario + UTC time + random suffix), GSI `by-scenario`.
 
 ## 7. Results
 
@@ -192,3 +197,7 @@ _To be populated as experiments run._
 | 2026-11-09 | Embedded rendered diagram PNG (`docs/ad-idc-sync-architecture.png`) in §2.2, replacing the ASCII overview; updated `.drawio` source. |
 | 2026-11-09 | Resolved §6.4 open decisions to Option A (`ds-data`, script-driven, Linux, Python/boto3); added `docs/t0-design-options.md`. |
 | 2026-11-09 | Added `docs/t1-polling-design-options.md` (T1 detection: polling + EventBridge `aws.identitystore`); confirmed sync cadence is not configurable; linked from §6.2. |
+| 2026-11-10 | Harness design finalised: standalone script + Service Catalog product; scheduled poller Lambda (1 min) with baseline/arming handshake; T0 = AD server-side timestamp; DynamoDB run record. Added `docs/harness-design.md`; rewrote `docs/t0-design-options.md`, `docs/t1-polling-design-options.md`, README §2, §5.1, §6.2, §6.4. |
+| 2026-11-10 | Verified against the real directory: `WhenChanged` format (`YYYYMMDDHHMMSS.0Z`, UTC, 1 s) and that `add-group-member` and `remove-group-member` both advance the group's `WhenChanged`. Documented `ds-data` OU constraint (`DIRECTORY_AUTH`), read-before/after T0 check, and write-permission requirements. |
+| 2026-11-10 | Scenario 4 defined as: create a new user and add it to the existing in-scope sync group; T0 = that group's `WhenChanged` after the add. |
+| 2026-11-10 | Verified deletion T0 source: `ds-data` calls appear in CloudTrail with `eventSource = ds.amazonaws.com` (corrected from `ds-data.amazonaws.com`); proposed `client_token` for matching events to runs. |
