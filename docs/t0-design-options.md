@@ -38,11 +38,30 @@ Sloppiest T0 and does not scale to 15–20 runs at varied times of day (README �
 
 | Source | Used as | Notes |
 |--------|---------|-------|
-| **AD server-side `WhenChanged`** via `ds-data describe-user` / `describe-group` with `--other-attributes` | **T0 (primary)** | The commit authority — immune to workstation clock skew. Documented in the Directory Service Data attributes page as a **ReadOnly** attribute for User and Group objects. |
+| **AD server-side `WhenChanged`** via `ds-data describe-user` / `describe-group` with `--other-attributes` | **T0 (primary)** | The commit authority — immune to workstation clock skew. Documented in the Directory Service Data attributes page as a **ReadOnly** attribute for User and Group objects. **Verified against the real directory (2026-11-10):** see below. |
 | **CloudTrail `eventTime`** of the `ds-data` write call | **T0 for deletions**; otherwise corroboration | Server-side and audit-grade, but takes minutes to become available, so it is filled in after the run. |
 | **Workstation clock** at call time | **Sanity cross-check only** (`local_t0_sanity`) | Never used in results. A large gap versus T0 flags a problem (clock skew, wrong object). |
 
 Because T0 is the AD-side time, `T1 − T0` **is** the IDC share of latency; there is no separate "T_ad" measurement.
+
+### Verified behaviour of `WhenChanged` (2026-11-10, real directory)
+
+- Both `describe-user` and `describe-group` return `WhenChanged` under `OtherAttributes`, typed as a string (`{"S": "..."}`).
+- **Format:** AD generalized time, `YYYYMMDDHHMMSS.0Z` — 14 digits, UTC (`Z`), fractional part always `.0`, so **1-second resolution**. Parse with `strptime(value, "%Y%m%d%H%M%S.0Z")`; store as ISO 8601 plus epoch seconds.
+- **Group membership add:** after `add-group-member`, the **group's** `WhenChanged` moved forward. (Verified with a throwaway group and user created through `ds-data`.) `remove-group-member` is expected to behave the same but is **still to be confirmed**.
+
+### Read before and after
+
+The script reads `WhenChanged` for the target object **immediately before** the change (`t_ad_before`) and again **after** it. The post-change value is accepted as T0 only if it differs from (is later than) the pre-change value; a brief retry covers the case where the read lands before the write is visible. `ds-data` aims to use the same domain controller across requests, but AD replication is eventually consistent, so the guard is cheap insurance against a stale read.
+
+### Directory Service Data constraints that shape the scenarios
+
+- **Writes** (`create-*`, `update-*`, `delete-*`) apply only to objects in **your OU** of the AWS Managed Microsoft AD.
+- **Group membership changes** are supported only for groups in your OU **or the AWS Delegated Groups OU**.
+- **Reads** work on all users, groups and memberships.
+- Attempting to change membership of a group outside those OUs fails with `AccessDeniedException ... Reason DIRECTORY_AUTH` — this is the *directory* refusing the service account, **not** an IAM problem, and changing IAM policy does not fix it. All test users and groups must therefore be created through `ds-data` (or otherwise placed in the writable OU).
+- IAM: read and write are separate actions. The script's role needs the write actions (`ds-data:CreateUser`, `UpdateUser`, `DeleteUser`, `CreateGroup`, `DeleteGroup`, `AddGroupMember`, `RemoveGroupMember`) as well as `DescribeUser` / `DescribeGroup`; `ds-data` condition keys can further restrict by `SAMAccountName` / `MemberName`.
+- `ds-data` is available only in the directory's **primary Region**.
 
 ### Per-scenario T0 source
 
@@ -54,7 +73,7 @@ Because T0 is the AD-side time, `T1 − T0` **is** the IDC share of latency; the
 | 4 | New user | `WhenChanged` of the new user, read after creation (`whenCreated` is not in the supported attribute list) |
 | 5 | Deletion | CloudTrail `eventTime` of `DeleteUser` / `DeleteGroup` (object no longer exists, so no `WhenChanged`); recorded after the run |
 
-¹ Assumes a membership change updates the group object's `WhenChanged`. **To be confirmed empirically** against the real directory before the first run, along with the exact value format returned by `--other-attributes` (not yet exercised).
+¹ **Add: confirmed** (the group's `WhenChanged` advances after `add-group-member`). **Remove: still to be confirmed** against the real directory before the first run.
 
 `WhenChanged` has 1-second resolution, which is negligible against the 30-minute-plus windows being measured.
 

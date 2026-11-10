@@ -45,7 +45,7 @@ States: `PENDING` → `ARMED` → one of `OBSERVED` | `TIMEOUT` | `INVALID_BASEL
 1. **Create.** The script writes the run record with `status = PENDING` (conditional put on `attribute_not_exists(run_id)`).
 2. **Arm.** On its next 1-minute tick the poller finds the `PENDING` run, captures the **baseline** from the identity store, validates it against the scenario's precondition, and in one `UpdateItem` (conditional on `status = PENDING`) stores the baseline and sets `status = ARMED`. If the precondition fails the status becomes `INVALID_BASELINE` and the script must not change AD.
 3. **Wait for arming.** The script loops on `GetItem` (`ConsistentRead=True`, every 5–10 s, bounded at ~3 minutes) until `status == ARMED`. If the loop times out, or the status is `INVALID_BASELINE`, the script stops **without changing AD**.
-4. **Change.** The script performs the `ds-data` operation for the scenario, reads the AD-side timestamp (T0), and writes `t_ad` / `t_ad_source` to the record. If the `ds-data` call fails it sets `status = ABORTED` so the run is not mistaken for a timeout. The script then exits.
+4. **Change.** The script reads the target's `WhenChanged` (`t_ad_before`), performs the `ds-data` operation for the scenario, then reads `WhenChanged` again and accepts it as T0 only if it is later than `t_ad_before` (brief retry if the read is stale). It writes `t_ad` / `t_ad_source` to the record. If the `ds-data` call fails, or T0 cannot be established, it sets `status = ABORTED` with an `error` message so the run is not mistaken for a timeout. The script then exits.
 5. **Observe.** Each tick the poller checks the scenario's predicate against the baseline. On first match it records `t1_poll` (conditional on `status = ARMED`) and computes derived fields. If `now > deadline` it records `TIMEOUT`.
 6. **Corroborate.** Independently, the recorder Lambda writes `t1_event` when IDC emits the matching `aws.identitystore` event.
 
@@ -74,7 +74,9 @@ States: `PENDING` → `ARMED` → one of `OBSERVED` | `TIMEOUT` | `INVALID_BASEL
 | `change` | script | Attribute name + unique **sentinel** value, or group/membership details |
 | `status` | script (`PENDING`, `ABORTED`), poller (`ARMED`, `OBSERVED`, `TIMEOUT`, `INVALID_BASELINE`) | |
 | `baseline` | poller | Shape depends on scenario (§7); includes `captured_at` |
-| `t_ad`, `t_ad_epoch`, `t_ad_source` | script (or analysis for deletions) | **This is T0.** Server-side AD time; source recorded |
+| `t_ad_before` | script | `WhenChanged` read immediately before the change; T0 is accepted only if later than this |
+| `t_ad`, `t_ad_epoch`, `t_ad_source` | script (or analysis for deletions) | **This is T0.** Server-side AD time, parsed from `YYYYMMDDHHMMSS.0Z` (UTC, 1 s resolution); source recorded |
+| `error` | script, poller | Reason text when status is `ABORTED` or `INVALID_BASELINE` |
 | `local_t0_sanity` | script | Workstation clock at call time. **Cross-check only**, never used in results |
 | `last_negative_poll_epoch` | poller | Updated each tick that did **not** see the change |
 | `t1_poll`, `t1_poll_epoch`, `t1_poll_value_seen`, `poll_count` | poller | First tick that saw the change |
@@ -113,6 +115,7 @@ After observation (fields added; values are illustrative, not measurements):
 ```json
 {
   "status": "OBSERVED",
+  "t_ad_before": "2026-11-10T09:02:11Z",
   "t_ad": "2026-11-10T10:18:42Z", "t_ad_epoch": 1794305922,
   "t_ad_source": "ds-data describe-user OtherAttributes.WhenChanged",
   "local_t0_sanity": "2026-11-10T10:18:41.8Z",
@@ -162,13 +165,15 @@ A deleted object has no `WhenChanged`. For scenario 5, T0 is the CloudTrail `eve
 | 4 | New user into scope | user does **not** exist in identity store | `create-user` (+ scope placement — open, see §10) | new user `WhenChanged` | user resolvable by username |
 | 5 | Deletion | user exists | `delete-user` / `delete-group` | CloudTrail `eventTime` (deferred) | object not found |
 
-¹ Assumes a membership change updates the group object's `WhenChanged`; to be confirmed empirically before the first real run.
+¹ **Add: confirmed** against the real directory (the group's `WhenChanged` advances after `add-group-member`); **remove: still to be confirmed** before the first run.
 
 Attribute scenarios must use an attribute in IDC's *Attributes for access control* subset, or it will never sync (README §4).
 
+**Directory Service Data constraint:** `ds-data` writes apply only to objects in your OU, and membership changes only to groups in your OU or the AWS Delegated Groups OU. Test users and groups must therefore be created through `ds-data` (or placed in the writable OU); changing membership of a group elsewhere fails with `AccessDeniedException ... Reason DIRECTORY_AUTH`. Details in [`t0-design-options.md`](t0-design-options.md).
+
 ## 8. Credentials and permissions
 
-- **Script:** short-lived assumed-role credentials, needed for only the arm-wait plus the change (a few minutes), so the one-hour limit no longer constrains observation time. Permissions: `ds-data` read/write on the test directory, DynamoDB `PutItem`/`GetItem`/`UpdateItem` on the run table.
+- **Script:** short-lived assumed-role credentials, needed for only the arm-wait plus the change (a few minutes), so the one-hour limit no longer constrains observation time. Permissions: `ds-data` read **and write** actions on the test directory (`DescribeUser`, `DescribeGroup`, `CreateUser`, `UpdateUser`, `DeleteUser`, `CreateGroup`, `DeleteGroup`, `AddGroupMember`, `RemoveGroupMember` — read access alone is not enough), DynamoDB `PutItem`/`GetItem`/`UpdateItem` on the run table.
 - **Poller Lambda role:** DynamoDB read/update on the run table; read-only `identitystore` actions on the identity store; CloudWatch Logs.
 - **Recorder Lambda role:** DynamoDB read/update on the run table; CloudWatch Logs.
 - Least privilege throughout; role and policy definitions ship in the Service Catalog product. Tokens and credentials are never written to the run record or logs.
@@ -187,14 +192,16 @@ Proposed parameters: IDC identity store ID, directory ID, poll interval (default
 
 ## 10. Open items
 
-- Confirm the `WhenChanged` value format returned via `ds-data` `--other-attributes`, and that group membership changes bump the **group's** `WhenChanged` (verify against the real directory).
+- Confirm that `remove-group-member` also advances the **group's** `WhenChanged` (add is confirmed; `WhenChanged` format is confirmed).
 - Scenario 4: define exactly what "new user into sync scope" means operationally (new AD user created in an already-in-scope group vs. adding an existing AD user to the sync scope, which is an IDC-side action with its own T0).
-- Pre-provision test users, groups and sync scope required by each scenario's baseline.
+- Pre-provision test users and groups **through `ds-data`** (so they sit in the writable OU) and add them to the IDC sync scope as each scenario's baseline requires.
 - Analysis step: location, output format (CSV/report), and how deferred T0 values and time-into-cycle (README §5.1 step 1) are computed.
 - Optional: sparse GSI for active runs; two-consecutive-read confirmation; Step Functions polling if sub-minute resolution is ever needed.
 
 ## References
 
 - Directory Service Data attributes (`WhenChanged` listed as ReadOnly for User and Group): https://docs.aws.amazon.com/directoryservice/latest/admin-guide/ad_data_attributes.html
+- Directory Service Data (OU scope, replication and consistency): https://docs.aws.amazon.com/directoryservice/latest/admin-guide/ms_ad_getting_started_directory_service_data.html
+- Directory Service Data condition keys: https://docs.aws.amazon.com/directoryservice/latest/admin-guide/iam_dsdata-condition-keys.html
 - IAM Identity Center event notifications: https://docs.aws.amazon.com/singlesignon/latest/userguide/event-notifications.html
 - How configurable AD sync works: https://docs.aws.amazon.com/singlesignon/latest/userguide/how-it-works-configurable-ADsync.html
