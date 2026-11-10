@@ -143,7 +143,7 @@ Full design in [`docs/harness-design.md`](docs/harness-design.md). In short:
 
 **Passive evidence:**
 - **EventBridge** `aws.identitystore` events (User/Group/GroupMembership Created/Updated/Deleted) on the default event bus — push notification of identity-store changes, carrying the change time and request ID. Delivery is at-least-once and not time-guaranteed, so it corroborates rather than replaces polling.
-- **CloudTrail** events from `sso-directory.amazonaws.com`, `identitystore.amazonaws.com`, `ds.amazonaws.com`, `ds-data.amazonaws.com` — show when IDC actually updated its store and when sync cycles ran; also the T0 source for deletions.
+- **CloudTrail** events from `sso-directory.amazonaws.com`, `identitystore.amazonaws.com`, `ds.amazonaws.com` (also the event source for `ds-data` API calls, e.g. `DeleteUser`) — show when IDC actually updated its store and when sync cycles ran; also the T0 source for deletions.
 - **Configurable AD sync error logs** (CloudWatch/S3/Firehose) — explain a change that never appears (e.g. username conflict, expired AD credentials).
 - **Console** sync status / last-sync indicators (Directory Service and IDC).
 
@@ -200,3 +200,4 @@ _To be populated as experiments run._
 | 2026-11-10 | Harness design finalised: standalone script + Service Catalog product; scheduled poller Lambda (1 min) with baseline/arming handshake; T0 = AD server-side timestamp; DynamoDB run record. Added `docs/harness-design.md`; rewrote `docs/t0-design-options.md`, `docs/t1-polling-design-options.md`, README §2, §5.1, §6.2, §6.4. |
 | 2026-11-10 | Verified against the real directory: `WhenChanged` format (`YYYYMMDDHHMMSS.0Z`, UTC, 1 s) and that `add-group-member` and `remove-group-member` both advance the group's `WhenChanged`. Documented `ds-data` OU constraint (`DIRECTORY_AUTH`), read-before/after T0 check, and write-permission requirements. |
 | 2026-11-10 | Scenario 4 defined as: create a new user and add it to the existing in-scope sync group; T0 = that group's `WhenChanged` after the add. |
+| 2026-11-10 | Verified deletion T0 source: `ds-data` calls appear in CloudTrail with `eventSource = ds.amazonaws.com` (corrected from `ds-data.amazonaws.com`); proposed `client_token` for matching events to runs. |

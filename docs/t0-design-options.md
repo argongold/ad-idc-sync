@@ -39,7 +39,7 @@ Sloppiest T0 and does not scale to 15–20 runs at varied times of day (README �
 | Source | Used as | Notes |
 |--------|---------|-------|
 | **AD server-side `WhenChanged`** via `ds-data describe-user` / `describe-group` with `--other-attributes` | **T0 (primary)** | The commit authority — immune to workstation clock skew. Documented in the Directory Service Data attributes page as a **ReadOnly** attribute for User and Group objects. **Verified against the real directory (2026-11-10):** see below. |
-| **CloudTrail `eventTime`** of the `ds-data` write call | **T0 for deletions**; otherwise corroboration | Server-side and audit-grade, but takes minutes to become available, so it is filled in after the run. |
+| **CloudTrail `eventTime`** of the `ds-data` write call | **T0 for deletions**; otherwise corroboration | Server-side and audit-grade, but takes minutes to become available, so it is filled in after the run. **Verified (2026-11-10):** a `ds-data delete-user` appears in CloudTrail Event history (`lookup-events`) as `eventName = DeleteUser`, **`eventSource = ds.amazonaws.com`** (the same source as the Directory Service control-plane API, so filter on event name plus `requestParameters.sAMAccountName`), with `eventTime` in UTC at 1-second resolution. It records when the service handled the API call, not the AD commit itself, so it can differ from a `WhenChanged`-style T0 by a small amount. |
 | **Workstation clock** at call time | **Sanity cross-check only** (`local_t0_sanity`) | Never used in results. A large gap versus T0 flags a problem (clock skew, wrong object). |
 
 Because T0 is the AD-side time, `T1 − T0` **is** the IDC share of latency; there is no separate "T_ad" measurement.

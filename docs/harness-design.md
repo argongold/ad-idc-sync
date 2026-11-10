@@ -75,6 +75,7 @@ States: `PENDING` → `ARMED` → one of `OBSERVED` | `TIMEOUT` | `INVALID_BASEL
 | `status` | script (`PENDING`, `ABORTED`), poller (`ARMED`, `OBSERVED`, `TIMEOUT`, `INVALID_BASELINE`) | |
 | `baseline` | poller | Shape depends on scenario (§7); includes `captured_at` |
 | `t_ad_before` | script | `WhenChanged` read immediately before the change; T0 is accepted only if later than this |
+| `client_token` | script | Unique idempotency token sent with the timed `ds-data` call; lets CloudTrail events be matched to the run (see §6.3) |
 | `t_ad`, `t_ad_epoch`, `t_ad_source` | script (or analysis for deletions) | **This is T0.** Server-side AD time, parsed from `YYYYMMDDHHMMSS.0Z` (UTC, 1 s resolution); source recorded |
 | `error` | script, poller | Reason text when status is `ABORTED` or `INVALID_BASELINE` |
 | `local_t0_sanity` | script | Workstation clock at call time. **Cross-check only**, never used in results |
@@ -154,6 +155,12 @@ Matches EventBridge events with source `aws.identitystore` on the default bus. D
 ### 6.3 Deferred T0 (deletions)
 
 A deleted object has no `WhenChanged`. For scenario 5, T0 is the CloudTrail `eventTime` of the `ds-data` `DeleteUser`/`DeleteGroup` call, which can take minutes to become available. The script therefore leaves `t_ad` empty for that scenario and the analysis step (or an optional finalize step) fills it in; the poller skips the derived fields while `t_ad_epoch` is absent.
+
+**Verified (2026-11-10):** the event is retrievable with `aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=DeleteUser` and shows `eventSource = ds.amazonaws.com` (not a separate `ds-data` source), `eventName = DeleteUser`, and an ISO 8601 UTC `eventTime` with 1-second resolution. Because `ds.amazonaws.com` is shared with the Directory Service control-plane API, the lookup filters on event name and matches the run by `requestParameters.sAMAccountName`.
+
+**Matching events to runs (proposed, not yet tested):** the script sends a unique `--client-token` (1–128 characters, e.g. `<run_id>-change`) with the timed `ds-data` call and stores it in the run record as `client_token`. CloudTrail's example log entries show `clientToken` inside `requestParameters`, so the analysis can match the event to the run exactly rather than by username and time window. Note that a client token is idempotent for 8 hours: reusing a token with changed parameters returns `ConflictException`, so tokens must be unique per call.
+
+The CloudTrail time is the service-side time of the API call, not the AD commit, so it carries a small additional offset compared with `WhenChanged`; this is negligible against 30-minute-plus windows but is recorded via `t_ad_source`.
 
 ## 7. Scenarios: baseline, change, T0 source, T1 predicate
 
