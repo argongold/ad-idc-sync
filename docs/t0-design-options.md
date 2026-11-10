@@ -1,68 +1,82 @@
 # T0 — Triggering and Recording the AD Change
 
-> Companion to the main [README](../README.md) (§5 Methodology, §6.2 Test harness design, §6.4 Open decisions).
-> **Decision:** Option A (`ds-data` API, script-driven) is the chosen default — see [§6.4 resolution](#chosen-option-a-ds-data-script-driven).
+> Companion to the main [README](../README.md) (§5 Methodology, §6.2 Test harness design, §6.4 Decisions) and to [`harness-design.md`](harness-design.md).
+> **Decision:** the change is made by the standalone script via the **`ds-data` API (Option A)**. **T0 is the AD-side server timestamp** of the change (`WhenChanged`), not the workstation clock.
 
-**T0** is the moment the change is **committed and durable in AWS Managed AD** — not when the harness *decided* to make the change. Because total latency is measured as `T1 − T0`, any noise in T0 propagates directly into every latency figure. The goal is therefore to couple "issue the write" and "read back the server-side commit time" as tightly as possible.
+**T0** is the moment the change is **committed and durable in AWS Managed AD** — not when the harness *decided* to make it. Because latency is `T1 − T0`, any noise in T0 propagates into every result. The design therefore couples "issue the write" with "read back the server-side commit time".
 
 Two sub-questions drive the design:
 
 1. **How is the change made?** (this also constrains how cleanly T0 can be captured)
-2. **How is the T0 value sourced?** (local clock vs. AD server timestamp vs. CloudTrail)
+2. **How is the T0 value sourced?** (workstation clock vs. AD server timestamp vs. CloudTrail)
 
 ---
 
 ## 1. How the change is made
 
-### Option A — Script makes the change via the `ds-data` API (AWS CLI / boto3)
+### Option A — Script makes the change via the `ds-data` API (AWS CLI / boto3) — **chosen**
 
-Cleanest for a sandboxed box and aligns with README §2.3: the `ds-data` path needs **no VPC/DNS/SG setup**.
+No VPC/DNS/SG setup (README §2.3), scriptable end-to-end, and the same boto3 tooling as the rest of the harness.
 
-- **Trigger:** `aws ds-data create-user` / `update-user` / `add-group-member` / `remove-group-member` / `delete-user`. Covers scenarios 1–3 and 5 directly; scenario 4 ("new user into sync scope") may additionally require a sync-scope/config change.
-- **T0 capture:** record UTC immediately around the API call; for higher fidelity, corroborate with the **CloudTrail event time** for that `ds-data` write (eventSource `ds-data.amazonaws.com`).
-- **Pros:** no networking prerequisites; scriptable end-to-end; clean T0; same tooling (boto3) as the polling side.
-- **Cons:** newer API surface — confirm it exposes every change type needed (especially attribute updates beyond the access-control attribute set).
+- **Operations available** (confirmed from the AWS CLI): `create-user`, `update-user`, `delete-user`, `disable-user`, `create-group`, `update-group`, `delete-group`, `add-group-member`, `remove-group-member`, plus `describe-*`/`list-*`/`search-*` reads. These cover README scenarios 1–3 and 5 directly; scenario 4 is discussed in [`harness-design.md`](harness-design.md) §10.
+- **Pros:** no networking prerequisites; clean, repeatable runs; server-side T0 available through `describe-user` / `describe-group` (see §2).
+- **Cons:** newer API surface — each change type used must be confirmed against the real directory; attribute updates are limited to attributes `ds-data` treats as creatable/mutable.
 
-### Option B — Script makes the change over LDAP / LDAPS
+### Option B — LDAP / LDAPS (kept as an optional higher-fidelity variant)
 
-- **Trigger:** `ldapmodify` (Linux) or `Set-ADUser` / `Add-ADGroupMember` (Windows PowerShell AD module) against the DC private IPs.
-- **T0 capture:**
-  - *Local:* UTC timestamp when `ldapmodify` returns success.
-  - *Server-side (better):* read back `whenChanged` / `modifyTimestamp` (and `uSNChanged`) right after the write — the DC's own commit time, immune to client-clock skew.
-- **Pros:** direct; exposes every AD attribute; closest to a real admin workflow.
-- **Cons:** requires the README §2.3 networking prerequisites (subnet routing, LDAP 389 / LDAPS 636 SG rules, DNS-to-DC). More setup on the sandbox box.
+- `ldapmodify` (Linux) or `Set-ADUser` / `Add-ADGroupMember` (Windows) against the DC private IPs; read back `whenChanged` / `modifyTimestamp`.
+- **Pros:** exposes every AD attribute; closest to a real admin workflow.
+- **Cons:** needs the README §2.3 networking prerequisites (subnet routing, LDAP 389 / LDAPS 636 SG rules, DNS-to-DC). Used only if a test needs an attribute `ds-data` cannot express.
 
-### Option C — Manual change, script records T0
+### Option C — Manual change, script records T0 (rejected)
 
-- **Trigger:** a human makes the change in the console / ADUC; the harness runs poll-only.
-- **T0 capture:** operator-recorded UTC, or — more reliably — the harness derives T0 from the object's `whenChanged` or the CloudTrail `ds-data` / `ds` event.
-- **Pros:** zero write-side integration; good for a quick first run.
-- **Cons:** sloppiest T0 unless backed out from `whenChanged` / CloudTrail; does not scale to the 15–20 runs across varied times of day (README §5.1 step 2).
+Sloppiest T0 and does not scale to 15–20 runs at varied times of day (README §5.1 step 2).
 
 ---
 
 ## 2. How the T0 value is sourced
 
-Regardless of trigger method, T0 can come from:
+| Source | Used as | Notes |
+|--------|---------|-------|
+| **AD server-side `WhenChanged`** via `ds-data describe-user` / `describe-group` with `--other-attributes` | **T0 (primary)** | The commit authority — immune to workstation clock skew. Documented in the Directory Service Data attributes page as a **ReadOnly** attribute for User and Group objects. |
+| **CloudTrail `eventTime`** of the `ds-data` write call | **T0 for deletions**; otherwise corroboration | Server-side and audit-grade, but takes minutes to become available, so it is filled in after the run. |
+| **Workstation clock** at call time | **Sanity cross-check only** (`local_t0_sanity`) | Never used in results. A large gap versus T0 flags a problem (clock skew, wrong object). |
 
-1. **Local wall clock** at the write call — simplest, but subject to NTP skew; acceptable if the box is NTP-synced.
-2. **AD server-side timestamp** — `whenChanged` / `modifyTimestamp` via LDAP, or the `ds-data` describe response. Most accurate because it is the commit authority. This is also **T_ad** in README §6.2, so sourcing T0 and T_ad from the same place keeps the "IDC share" math (`T1 − T_ad`) consistent.
-3. **CloudTrail event time** for the write API — authoritative and audit-grade, but subject to delivery lag; use as corroboration, not the live T0 the poller keys off.
+Because T0 is the AD-side time, `T1 − T0` **is** the IDC share of latency; there is no separate "T_ad" measurement.
+
+### Per-scenario T0 source
+
+| # | Scenario | T0 source |
+|---|----------|-----------|
+| 1 | Attribute change | `WhenChanged` of the **user**, read after the update |
+| 2 | Group membership add | `WhenChanged` of the **group** ¹ |
+| 3 | Group membership remove | `WhenChanged` of the **group** ¹ |
+| 4 | New user | `WhenChanged` of the new user, read after creation (`whenCreated` is not in the supported attribute list) |
+| 5 | Deletion | CloudTrail `eventTime` of `DeleteUser` / `DeleteGroup` (object no longer exists, so no `WhenChanged`); recorded after the run |
+
+¹ Assumes a membership change updates the group object's `WhenChanged`. **To be confirmed empirically** against the real directory before the first run, along with the exact value format returned by `--other-attributes` (not yet exercised).
+
+`WhenChanged` has 1-second resolution, which is negligible against the 30-minute-plus windows being measured.
 
 ---
 
-## Chosen option: A (`ds-data`, script-driven)
+## 3. Decision
 
-For the sandboxed box and repeatable runs (README §5.1 step 2):
+- **Default:** Option A — Python/boto3 script makes the change via `ds-data`.
+- **T0:** AD-side `WhenChanged` (CloudTrail `eventTime` for deletions); workstation clock logged for sanity only.
+- **Sequencing:** the script changes AD only after the poller has armed the run and captured the baseline (see [`harness-design.md`](harness-design.md) §3), so T1 observation is already in place when the change lands.
+- **Optional variant:** Option B (LDAP + `whenChanged`) for attributes `ds-data` cannot express.
 
-- **Default:** Option A — Python/boto3 harness makes the change via `ds-data`.
-- **Record T0 two ways per run:** local UTC at call time **and** the server-side timestamp (from the `ds-data` response or a follow-up `whenChanged` read) captured as **T_ad**. This yields a clean, networking-free harness, a defensible T0, and the T_ad needed to separate the IDC share (`T1 − T_ad`).
-- **Higher-fidelity variant:** keep Option B (LDAP + `whenChanged`) for the subset of attribute tests where `ds-data` cannot express the change.
+### Resolution of README §6.4 decisions
 
-### Resolution of README §6.4 open decisions
+| Decision | Resolution |
+|----------|------------|
+| Test box OS | **Linux** — `ds-data` is an AWS API call; no domain join needed. Windows only if Option B is exercised. |
+| Script makes the change vs. poll-only | **Script makes the change** — server-sourced T0 and repeatable runs. |
+| Language | **Python / boto3**, packaged as a **standalone script**. |
+| Credentials | Short-lived assumed-role credentials; needed for only a few minutes per run because polling runs in AWS. |
 
-| Open decision | Resolution |
-|---------------|------------|
-| Test box OS (Windows PowerShell vs. Linux `ldapmodify`) | **Linux**, since `ds-data` is just an AWS API call and needs no domain join. Windows only if the Option B LDAP variant is exercised. |
-| Script makes the change vs. poll-only | **Script makes the change** — cleaner, server-sourced T0 and repeatable runs. |
-| Language | **Python / boto3** — cross-platform, clean CSV, shared tooling with the `identitystore` polling side. |
+## References
+
+- Directory Service Data attributes: https://docs.aws.amazon.com/directoryservice/latest/admin-guide/ad_data_attributes.html
+- Directory Service Data API (`aws ds-data` operations): AWS CLI reference for `ds-data`
