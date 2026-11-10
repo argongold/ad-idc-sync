@@ -48,7 +48,7 @@ Because T0 is the AD-side time, `T1 − T0` **is** the IDC share of latency; the
 
 - Both `describe-user` and `describe-group` return `WhenChanged` under `OtherAttributes`, typed as a string (`{"S": "..."}`).
 - **Format:** AD generalized time, `YYYYMMDDHHMMSS.0Z` — 14 digits, UTC (`Z`), fractional part always `.0`, so **1-second resolution**. Parse with `strptime(value, "%Y%m%d%H%M%S.0Z")`; store as ISO 8601 plus epoch seconds.
-- **Group membership add:** after `add-group-member`, the **group's** `WhenChanged` moved forward. (Verified with a throwaway group and user created through `ds-data`.) `remove-group-member` is expected to behave the same but is **still to be confirmed**.
+- **Group membership add and remove:** after `add-group-member` **and** after `remove-group-member`, the **group's** `WhenChanged` moved forward (verified with a throwaway group and user created through `ds-data`; after removal the user was no longer listed as a member).
 
 ### Read before and after
 
@@ -73,7 +73,7 @@ The script reads `WhenChanged` for the target object **immediately before** the 
 | 4 | New user | `WhenChanged` of the new user, read after creation (`whenCreated` is not in the supported attribute list) |
 | 5 | Deletion | CloudTrail `eventTime` of `DeleteUser` / `DeleteGroup` (object no longer exists, so no `WhenChanged`); recorded after the run |
 
-¹ **Add: confirmed** (the group's `WhenChanged` advances after `add-group-member`). **Remove: still to be confirmed** against the real directory before the first run.
+¹ **Confirmed** against the real directory for both add and remove: the group's `WhenChanged` advances after `add-group-member` and after `remove-group-member`.
 
 `WhenChanged` has 1-second resolution, which is negligible against the 30-minute-plus windows being measured.
 

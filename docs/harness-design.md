@@ -165,7 +165,7 @@ A deleted object has no `WhenChanged`. For scenario 5, T0 is the CloudTrail `eve
 | 4 | New user into scope | user does **not** exist in identity store | `create-user` (+ scope placement — open, see §10) | new user `WhenChanged` | user resolvable by username |
 | 5 | Deletion | user exists | `delete-user` / `delete-group` | CloudTrail `eventTime` (deferred) | object not found |
 
-¹ **Add: confirmed** against the real directory (the group's `WhenChanged` advances after `add-group-member`); **remove: still to be confirmed** before the first run.
+¹ **Confirmed** against the real directory for both add and remove: the group's `WhenChanged` advances after `add-group-member` and after `remove-group-member`.
 
 Attribute scenarios must use an attribute in IDC's *Attributes for access control* subset, or it will never sync (README §4).
 
@@ -192,7 +192,6 @@ Proposed parameters: IDC identity store ID, directory ID, poll interval (default
 
 ## 10. Open items
 
-- Confirm that `remove-group-member` also advances the **group's** `WhenChanged` (add is confirmed; `WhenChanged` format is confirmed).
 - Scenario 4: define exactly what "new user into sync scope" means operationally (new AD user created in an already-in-scope group vs. adding an existing AD user to the sync scope, which is an IDC-side action with its own T0).
 - Pre-provision test users and groups **through `ds-data`** (so they sit in the writable OU) and add them to the IDC sync scope as each scenario's baseline requires.
 - Analysis step: location, output format (CSV/report), and how deferred T0 values and time-into-cycle (README §5.1 step 1) are computed.
