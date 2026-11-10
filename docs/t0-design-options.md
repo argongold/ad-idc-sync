@@ -18,7 +18,7 @@ Two sub-questions drive the design:
 
 No VPC/DNS/SG setup (README §2.3), scriptable end-to-end, and the same boto3 tooling as the rest of the harness.
 
-- **Operations available** (confirmed from the AWS CLI): `create-user`, `update-user`, `delete-user`, `disable-user`, `create-group`, `update-group`, `delete-group`, `add-group-member`, `remove-group-member`, plus `describe-*`/`list-*`/`search-*` reads. These cover README scenarios 1–3 and 5 directly; scenario 4 is discussed in [`harness-design.md`](harness-design.md) §10.
+- **Operations available** (confirmed from the AWS CLI): `create-user`, `update-user`, `delete-user`, `disable-user`, `create-group`, `update-group`, `delete-group`, `add-group-member`, `remove-group-member`, plus `describe-*`/`list-*`/`search-*` reads. These cover README scenarios 1–5 directly; scenario 4 (new user placed into the existing in-scope sync group) is detailed in [`harness-design.md`](harness-design.md) §7.
 - **Pros:** no networking prerequisites; clean, repeatable runs; server-side T0 available through `describe-user` / `describe-group` (see §2).
 - **Cons:** newer API surface — each change type used must be confirmed against the real directory; attribute updates are limited to attributes `ds-data` treats as creatable/mutable.
 
@@ -70,7 +70,7 @@ The script reads `WhenChanged` for the target object **immediately before** the 
 | 1 | Attribute change | `WhenChanged` of the **user**, read after the update |
 | 2 | Group membership add | `WhenChanged` of the **group** ¹ |
 | 3 | Group membership remove | `WhenChanged` of the **group** ¹ |
-| 4 | New user | `WhenChanged` of the new user, read after creation (`whenCreated` is not in the supported attribute list) |
+| 4 | New user into sync scope | `WhenChanged` of the **in-scope sync group** after the user is added to it (the user is created beforehand as a setup step; creation alone does not put it in scope) |
 | 5 | Deletion | CloudTrail `eventTime` of `DeleteUser` / `DeleteGroup` (object no longer exists, so no `WhenChanged`); recorded after the run |
 
 ¹ **Confirmed** against the real directory for both add and remove: the group's `WhenChanged` advances after `add-group-member` and after `remove-group-member`.

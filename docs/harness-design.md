@@ -162,10 +162,12 @@ A deleted object has no `WhenChanged`. For scenario 5, T0 is the CloudTrail `eve
 | 1 | Attribute change | user exists; current attribute value | `update-user` (e.g. `title` via OtherAttributes) | user `WhenChanged` | attribute equals new sentinel |
 | 2 | Group add | user exists; **not** a member | `add-group-member` | group `WhenChanged` ¹ | membership present |
 | 3 | Group remove | user exists; **is** a member | `remove-group-member` | group `WhenChanged` ¹ | membership absent |
-| 4 | New user into scope | user does **not** exist in identity store | `create-user` (+ scope placement — open, see §10) | new user `WhenChanged` | user resolvable by username |
+| 4 | New user into scope | user does **not** exist in identity store | setup: `create-user`; timed change: `add-group-member` into the **existing in-scope sync group** ² | **sync group's** `WhenChanged` after the add | user resolvable by username |
 | 5 | Deletion | user exists | `delete-user` / `delete-group` | CloudTrail `eventTime` (deferred) | object not found |
 
 ¹ **Confirmed** against the real directory for both add and remove: the group's `WhenChanged` advances after `add-group-member` and after `remove-group-member`.
+
+² **Scenario 4 definition (decided 2026-11-10):** a new AD user placed into an AD group that is **already in the IDC sync scope**. The user is created through `ds-data` as a setup step *before* the run record is written; creating a user outside the sync scope has no effect on IDC, so it is not the timed event. The timed change is the `add-group-member` into the in-scope sync group, which is when the user becomes eligible for sync — hence T0 is read from that group's `WhenChanged` (read before and after, as for scenarios 2 and 3). Each run needs a unique username. Which sync path a new member of an in-scope group follows (the ~3 hr creation cadence or the hourly update cycle) is not stated in the AWS docs for this case and is something the measurement will reveal.
 
 Attribute scenarios must use an attribute in IDC's *Attributes for access control* subset, or it will never sync (README §4).
 
@@ -192,7 +194,7 @@ Proposed parameters: IDC identity store ID, directory ID, poll interval (default
 
 ## 10. Open items
 
-- Scenario 4: define exactly what "new user into sync scope" means operationally (new AD user created in an already-in-scope group vs. adding an existing AD user to the sync scope, which is an IDC-side action with its own T0).
+- Verify that the existing IDC sync group sits in the OU `ds-data` can write to (writable OU or the AWS Delegated Groups OU); otherwise `add-group-member` into it fails with `DIRECTORY_AUTH`. Check its `DistinguishedName` before the first scenario 4 run.
 - Pre-provision test users and groups **through `ds-data`** (so they sit in the writable OU) and add them to the IDC sync scope as each scenario's baseline requires.
 - Analysis step: location, output format (CSV/report), and how deferred T0 values and time-into-cycle (README §5.1 step 1) are computed.
 - Optional: sparse GSI for active runs; two-consecutive-read confirmation; Step Functions polling if sub-minute resolution is ever needed.

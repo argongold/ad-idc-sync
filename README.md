@@ -116,7 +116,7 @@ total latency = (time from change until next cycle starts)  +  (cycle processing
 | 1 | Attribute change | Update an attribute (e.g. `title` / `displayName`) on an in-scope user | 30 min – 2 hr (one sync cycle) |
 | 2 | Group membership add | Add an existing in-scope user to an existing in-scope group | 30 min – 2 hr |
 | 3 | Group membership remove | Remove that user from the group | 30 min – 2 hr |
-| 4 | New user into sync scope | Add a new user to the sync scope | ~3 hr |
+| 4 | New user into sync scope | Create a new user and add it to the existing in-scope sync group | ~3 hr for newly synced identities per docs; the path for a new member of an in-scope group may instead be the hourly cycle — to be measured |
 | 5 | Deletion | Delete a user/group from source AD | Next sync cycle |
 
 ### 6.2 Test harness design
@@ -199,3 +199,4 @@ _To be populated as experiments run._
 | 2026-11-09 | Added `docs/t1-polling-design-options.md` (T1 detection: polling + EventBridge `aws.identitystore`); confirmed sync cadence is not configurable; linked from §6.2. |
 | 2026-11-10 | Harness design finalised: standalone script + Service Catalog product; scheduled poller Lambda (1 min) with baseline/arming handshake; T0 = AD server-side timestamp; DynamoDB run record. Added `docs/harness-design.md`; rewrote `docs/t0-design-options.md`, `docs/t1-polling-design-options.md`, README §2, §5.1, §6.2, §6.4. |
 | 2026-11-10 | Verified against the real directory: `WhenChanged` format (`YYYYMMDDHHMMSS.0Z`, UTC, 1 s) and that `add-group-member` and `remove-group-member` both advance the group's `WhenChanged`. Documented `ds-data` OU constraint (`DIRECTORY_AUTH`), read-before/after T0 check, and write-permission requirements. |
+| 2026-11-10 | Scenario 4 defined as: create a new user and add it to the existing in-scope sync group; T0 = that group's `WhenChanged` after the add. |
