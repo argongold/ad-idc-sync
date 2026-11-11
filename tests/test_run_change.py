@@ -1,0 +1,204 @@
+"""Unit tests for script/run_change.py (fakes only, no AWS access)."""
+
+import importlib.util
+import json
+import os
+from datetime import datetime, timezone
+
+import pytest
+from botocore.exceptions import ClientError
+
+ROOT = os.path.dirname(os.path.dirname(__file__))
+spec = importlib.util.spec_from_file_location("run_change", os.path.join(ROOT, "script", "run_change.py"))
+rc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rc)
+
+# Constants are placeholders in the committed file; give them test values.
+rc.DOMAIN = "corp.example.com"
+rc.DIRECTORY_ID = "d-test"
+rc.IDENTITY_STORE_ID = "d-store"
+rc.SYNC_GROUP = "sync-group"
+
+NOW = datetime(2026, 11, 11, 15, 0, 0, tzinfo=timezone.utc)
+
+
+def client_error(code="Boom"):
+    return ClientError({"Error": {"Code": code, "Message": code}}, "op")
+
+
+class FakeDsData:
+    def __init__(self, when_changed=("20261111145900.0Z", "20261111150005.0Z"), fail_add=False, fail_create=False):
+        self.when_changed = list(when_changed)
+        self.fail_add = fail_add
+        self.fail_create = fail_create
+        self.calls = []
+
+    def create_user(self, **kw):
+        if self.fail_create:
+            raise client_error()
+        self.calls.append(("create_user", kw))
+        return {}
+
+    def add_group_member(self, **kw):
+        if self.fail_add:
+            raise client_error("AccessDeniedException")
+        self.calls.append(("add_group_member", kw))
+        return {}
+
+    def describe_group(self, **kw):
+        value = self.when_changed[0] if len(self.when_changed) == 1 else self.when_changed.pop(0)
+        return {"OtherAttributes": {"WhenChanged": {"S": value}}}
+
+
+class FakeTable:
+    def __init__(self, statuses=("ARMED",)):
+        self.items = {}
+        self.statuses = list(statuses)  # statuses returned by successive get_item calls
+        self.updates = []
+
+    def put_item(self, Item, **kw):
+        self.items[Item["run_id"]] = dict(Item)
+
+    def get_item(self, Key, **kw):
+        item = dict(self.items[Key["run_id"]])
+        status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+        item["status"] = status
+        if status == "INVALID_BASELINE":
+            item["error"] = "user already exists in identity store"
+        return {"Item": item}
+
+    def update_item(self, Key, ExpressionAttributeValues, **kw):
+        self.updates.append(ExpressionAttributeValues)
+        item = self.items[Key["run_id"]]
+        if ":aborted" in ExpressionAttributeValues:
+            item["status"] = "ABORTED"
+            item["error"] = ExpressionAttributeValues[":err"]
+        else:
+            for k, v in ExpressionAttributeValues.items():
+                item[k[1:]] = v
+
+
+def ctx(ds=None, table=None):
+    return rc.Context(ds_data=ds or FakeDsData(), table=table or FakeTable(), sleep=lambda s: None, now=lambda: NOW)
+
+
+VALID = {"change_type": "NEW_USER", "sam_account_name": "test1_user1", "first_name": "Test", "last_name": "User"}
+
+
+# ---------------------------- input validation ---------------------------- #
+def test_valid_input_passes():
+    assert rc.NewUserHandler().validate(VALID)["sam_account_name"] == "test1_user1"
+
+
+@pytest.mark.parametrize(
+    "patch,msg",
+    [
+        ({"sam_account_name": "alice"}, "must start with 'test'"),
+        ({"sam_account_name": "test_user_toolongx"}, "at most 13"),
+        ({"sam_account_name": "test user"}, "letters, digits"),
+        ({"first_name": ""}, "first_name"),
+        ({"extra": "x"}, "unknown field"),
+    ],
+)
+def test_invalid_input_rejected(patch, msg):
+    with pytest.raises(rc.RunError, match=msg):
+        rc.NewUserHandler().validate({**VALID, **patch})
+
+
+def test_missing_field_rejected():
+    data = {k: v for k, v in VALID.items() if k != "last_name"}
+    with pytest.raises(rc.RunError, match="last_name"):
+        rc.NewUserHandler().validate(data)
+
+
+def test_unsupported_change_type():
+    with pytest.raises(rc.RunError, match="unsupported change_type"):
+        rc.select_handler({"change_type": "NOPE"})
+
+
+def test_sam_account_name_suffix_format_and_length():
+    for _ in range(50):
+        sam = rc.NewUserHandler.make_sam_account_name("test1_user1")
+        assert len(sam) == len("test1_user1") + 7
+        assert sam[:12] == "test1_user1_" and sam[12:].isdigit() and len(sam[12:]) == 6
+    assert len(rc.NewUserHandler.make_sam_account_name("x" * 13)) == 20
+
+
+def test_load_input_accepts_bom(tmp_path):
+    p = tmp_path / "in.json"
+    p.write_bytes(b"\xef\xbb\xbf" + json.dumps(VALID).encode())
+    assert rc.load_input(str(p))["change_type"] == "NEW_USER"
+
+
+def test_parse_when_changed():
+    assert rc.parse_when_changed("20261110101842.0Z") == datetime(2026, 11, 10, 10, 18, 42, tzinfo=timezone.utc)
+
+
+# ---------------------------- full flow ---------------------------- #
+def test_new_user_happy_path():
+    ds, table = FakeDsData(), FakeTable()
+    run_id = rc.run(ctx(ds, table), VALID)
+
+    rec = table.items[run_id]
+    sam = rec["target"]["sam_account_name"]
+    assert rec["scenario"] == "4_new_user"
+    assert rec["target"]["idc_username"] == f"{sam}@corp.example.com"
+    assert rec["client_token"] == f"{run_id}-change"
+    assert rec["deadline"] == "2026-11-11T19:00:00Z"
+    assert rec["t_ad_before"] == "2026-11-11T14:59:00Z"
+    assert rec["t_ad"] == "2026-11-11T15:00:05Z"
+    assert rec["t_ad_epoch"] == int(datetime(2026, 11, 11, 15, 0, 5, tzinfo=timezone.utc).timestamp())
+    assert rec["status"] == "PENDING"  # the script never sets ARMED/OBSERVED itself
+
+    names = [c[0] for c in ds.calls]
+    assert names == ["create_user", "add_group_member"]
+    assert ds.calls[1][1]["GroupName"] == "sync-group" and ds.calls[1][1]["MemberName"] == sam
+
+
+def test_script_does_not_change_ad_when_baseline_rejected():
+    ds, table = FakeDsData(), FakeTable(statuses=["PENDING", "INVALID_BASELINE"])
+    with pytest.raises(rc.BaselineRejected):
+        rc.run(ctx(ds, table), VALID)
+    assert [c[0] for c in ds.calls] == ["create_user"]  # no add_group_member
+    assert all(":aborted" not in u for u in table.updates)  # poller's status left alone
+
+
+def test_script_does_not_change_ad_when_arming_times_out():
+    ds, table = FakeDsData(), FakeTable(statuses=["PENDING"])
+    with pytest.raises(rc.RunError, match="not ARMED"):
+        rc.run(ctx(ds, table), VALID)
+    assert [c[0] for c in ds.calls] == ["create_user"]
+    (run_id,) = table.items
+    assert table.items[run_id]["status"] == "ABORTED"
+
+
+def test_add_member_failure_marks_aborted():
+    ds, table = FakeDsData(fail_add=True), FakeTable()
+    with pytest.raises(rc.RunError, match="add-group-member failed"):
+        rc.run(ctx(ds, table), VALID)
+    (run_id,) = table.items
+    assert table.items[run_id]["status"] == "ABORTED"
+
+
+def test_t0_not_established_marks_aborted():
+    ds = FakeDsData(when_changed=("20261111145900.0Z",))  # never advances
+    table = FakeTable()
+    with pytest.raises(rc.RunError, match="T0 could not be established"):
+        rc.run(ctx(ds, table), VALID)
+    (run_id,) = table.items
+    assert table.items[run_id]["status"] == "ABORTED"
+
+
+def test_create_user_failure_writes_no_record():
+    ds, table = FakeDsData(fail_create=True), FakeTable()
+    with pytest.raises(rc.RunError, match="create-user failed"):
+        rc.run(ctx(ds, table), VALID)
+    assert table.items == {}
+
+
+def test_main_rejects_placeholder_constants(tmp_path, monkeypatch):
+    monkeypatch.setattr(rc, "DOMAIN", "DOMAIN")
+    p = tmp_path / "in.json"
+    p.write_text(json.dumps(VALID))
+    assert rc.main(["run_change.py", str(p)]) == 1
+    assert rc.main(["run_change.py"]) == 2

@@ -1,7 +1,7 @@
 # Test Harness Design
 
 > Companion to the main [README](../README.md) (§5 Methodology, §6 Testing Strategy), [`t0-design-options.md`](t0-design-options.md) and [`t1-polling-design-options.md`](t1-polling-design-options.md).
-> **Status:** design agreed 2026-11-10. No code yet — the project directory structure will be created separately, and this document defines *what* gets built, not *where it lives*.
+> **Status:** design agreed 2026-11-10. AWS-side stack in `product.template.yaml` / `src/`; run script in `script/run_change.py` (NEW_USER implemented, other change types to follow).
 
 ## 1. Summary
 
@@ -204,6 +204,21 @@ Proposed parameters: IDC identity store ID, directory ID, poll interval (default
 - Pre-provision test users and groups **through `ds-data`** (so they sit in the writable OU) and add them to the IDC sync scope as each scenario's baseline requires.
 - Analysis step: location, output format (CSV/report), and how deferred T0 values and time-into-cycle (README §5.1 step 1) are computed.
 - Optional: sparse GSI for active runs; two-consecutive-read confirmation; Step Functions polling if sub-minute resolution is ever needed.
+
+## 11. Run script input (`script/run_change.py`)
+
+Invoked as `python run_change.py INPUT.json` (credentials from the shell environment, region `eu-west-1`). `DOMAIN`, `DIRECTORY_ID`, `IDENTITY_STORE_ID`, `SYNC_GROUP` and `TABLE_NAME` are constants at the top of the script. The JSON field `change_type` selects the handler; unknown fields are rejected. Every `sam_account_name` must start with `test` (safety check).
+
+| `change_type` | Status | Fields |
+|---------------|--------|--------|
+| `NEW_USER` (scenario 4) | implemented | `sam_account_name` (base, max 13 chars), `first_name`, `last_name` |
+| `GROUP_ADD`, `GROUP_REMOVE`, `ATTRIBUTE_CHANGE`, `DELETION` | planned | exact existing `sam_account_name` plus scenario-specific fields; no suffix |
+
+```json
+{"change_type": "NEW_USER", "sam_account_name": "test1_user1", "first_name": "Test", "last_name": "User"}
+```
+
+`NEW_USER` appends `_<6 random digits>` to the base (`test1_user1_483920`; 20-char `sAMAccountName` limit), creates the user through `ds-data` **without a password or email** (the user is created disabled; verified 2026-11-11 that this does not prevent sync), then performs the timed `add-group-member` into `SYNC_GROUP` after the run is `ARMED`. The IDC username stored in the run record is `<sam_account_name>@<DOMAIN>`, matching the identity store's `UserName`. The script never deletes users; test users stay until removed via a `DELETION` run or manually.
 
 ## References
 

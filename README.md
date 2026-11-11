@@ -1,7 +1,7 @@
 # AWS Managed AD → IAM Identity Center Sync Time Investigation
 
 > **Status:** In progress
-> **Last updated:** 2026-11-10
+> **Last updated:** 2026-11-11
 > **Owner:** _(add name)_
 
 ## 1. Objective
@@ -201,3 +201,6 @@ _To be populated as experiments run._
 | 2026-11-10 | Verified against the real directory: `WhenChanged` format (`YYYYMMDDHHMMSS.0Z`, UTC, 1 s) and that `add-group-member` and `remove-group-member` both advance the group's `WhenChanged`. Documented `ds-data` OU constraint (`DIRECTORY_AUTH`), read-before/after T0 check, and write-permission requirements. |
 | 2026-11-10 | Scenario 4 defined as: create a new user and add it to the existing in-scope sync group; T0 = that group's `WhenChanged` after the add. |
 | 2026-11-10 | Verified deletion T0 source: `ds-data` calls appear in CloudTrail with `eventSource = ds.amazonaws.com` (corrected from `ds-data.amazonaws.com`); proposed `client_token` for matching events to runs. |
+| 2026-11-11 | Added the AWS-side harness stack (`product.template.yaml`, `src/poller`, `src/recorder`). |
+| 2026-11-11 | Manual test: a **disabled** user with **no email**, and an enabled user, both added to the in-scope sync group, both synced into IDC (~45-60 min, coarse). IDC `UserName` is exactly `<sam_account_name>@<domain>`. Run script therefore creates users without a password or email. |
+| 2026-11-11 | Added `script/run_change.py` (NEW_USER first; JSON input selected by `change_type`) and documented its input in `docs/harness-design.md` §11. |
