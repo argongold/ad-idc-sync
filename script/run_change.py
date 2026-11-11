@@ -1,0 +1,411 @@
+"""Run one AD change for the AD -> IAM Identity Center sync latency investigation.
+
+Usage:
+    python run_change.py INPUT.json
+
+The JSON file selects the scenario through "change_type" (currently: NEW_USER).
+Credentials come from the environment (assumed-role variables already set in the shell);
+the region is fixed to eu-west-1. See docs/harness-design.md (§3, §4, §7).
+
+Flow for every change type:
+    1. validate input (and the safety prefix check on sam_account_name)
+    2. handler.setup()    - untimed preparation (NEW_USER: create the AD user)
+    3. write the run record (PENDING) and wait for the poller to ARM it
+    4. handler.execute()  - the timed AD change; T0 = AD server-side WhenChanged
+    5. write T0 to the run record and exit (the poller records T1)
+
+To add a scenario: subclass ChangeHandler and register it in HANDLERS.
+"""
+
+import json
+import re
+import secrets
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Callable
+
+import boto3
+from botocore.exceptions import ClientError
+
+# --------------------------------------------------------------------------- #
+# Configuration (edit before running)
+# --------------------------------------------------------------------------- #
+REGION = "eu-west-1"
+DOMAIN = "DOMAIN"  # IDC usernames are <sam_account_name>@<DOMAIN>; copy the case exactly as in IDC
+DIRECTORY_ID = "AD-DIRECTORY-ID"
+IDENTITY_STORE_ID = "IDENTITY-STORE-ID"
+SYNC_GROUP = "SYNC-GROUP"  # sAMAccountName of the AD group that is in the IDC sync scope
+TABLE_NAME = "ad-idc-sync-runs"
+
+PLACEHOLDERS = {"DOMAIN", "AD-DIRECTORY-ID", "IDENTITY-STORE-ID", "SYNC-GROUP"}
+
+# --------------------------------------------------------------------------- #
+# Constants from the design
+# --------------------------------------------------------------------------- #
+TEST_PREFIX = "test"  # safety: only objects whose sam_account_name starts with this are touched
+SAM_MAX_LEN = 20  # AD limit for sAMAccountName
+SUFFIX_DIGITS = 6
+BASE_MAX_LEN = SAM_MAX_LEN - 1 - SUFFIX_DIGITS  # "_" + 6 digits -> 13
+RUN_DEADLINE_HOURS = 4  # past the ~3 hr documented window for newly synced identities
+ARM_POLL_SECONDS = 5
+ARM_TIMEOUT_SECONDS = 180
+T0_READ_ATTEMPTS = 6
+T0_READ_INTERVAL_SECONDS = 2
+
+ISO_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+SAM_PATTERN = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+class RunError(Exception):
+    """Expected failure; message is shown to the user."""
+
+
+class BaselineRejected(RunError):
+    """The poller marked the run INVALID_BASELINE; AD must not be changed."""
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+@dataclass
+class Context:
+    """AWS clients and clock, injectable for tests."""
+
+    ds_data: object
+    table: object
+    sleep: Callable = time.sleep
+    now: Callable = lambda: datetime.now(timezone.utc)
+
+
+def iso(dt):
+    return dt.astimezone(timezone.utc).strftime(ISO_FORMAT)
+
+
+def parse_when_changed(value):
+    """AD WhenChanged, e.g. '20261110101842.0Z' (UTC, 1 s resolution) -> aware datetime."""
+    return datetime.strptime(value.split(".")[0], "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+
+
+def read_group_when_changed(ctx, group_name):
+    resp = ctx.ds_data.describe_group(
+        DirectoryId=DIRECTORY_ID, SAMAccountName=group_name, OtherAttributes=["WhenChanged"]
+    )
+    attr = (resp.get("OtherAttributes") or {}).get("WhenChanged")
+    if not attr or "S" not in attr:
+        raise RunError(f"ds-data did not return WhenChanged for group {group_name}")
+    return parse_when_changed(attr["S"])
+
+
+def new_run_id(slug, now):
+    return f"{slug}-{now.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(2)}"
+
+
+def check_test_name(sam_account_name):
+    if not sam_account_name.lower().startswith(TEST_PREFIX):
+        raise RunError(
+            f"sam_account_name '{sam_account_name}' must start with '{TEST_PREFIX}' "
+            "(safety check: only test objects may be changed)"
+        )
+
+
+# --------------------------------------------------------------------------- #
+# Change handlers
+# --------------------------------------------------------------------------- #
+class ChangeHandler:
+    """One subclass per change_type."""
+
+    change_type = ""
+    scenario = ""  # value stored in the run record / by-scenario index
+    slug = ""  # prefix of run_id
+    required = ()
+    optional = ()
+
+    def validate(self, params):
+        """Return a cleaned copy of params, or raise RunError."""
+        allowed = {"change_type", *self.required, *self.optional}
+        unknown = set(params) - allowed
+        if unknown:
+            raise RunError(f"unknown field(s) for {self.change_type}: {sorted(unknown)}")
+        for key in self.required:
+            value = params.get(key)
+            if not isinstance(value, str) or not value.strip():
+                raise RunError(f"'{key}' is required for {self.change_type} and must be a non-empty string")
+        return {k: v.strip() for k, v in params.items() if isinstance(v, str)}
+
+    def setup(self, ctx, params, run_id):
+        """Untimed preparation. Returns the resolved parameters used by the later steps."""
+        raise NotImplementedError
+
+    def record_fields(self, resolved):
+        """The scenario-specific run record fields: target and change."""
+        raise NotImplementedError
+
+    def execute(self, ctx, resolved, client_token):
+        """The timed AD change. Returns the T0 fields for the run record."""
+        raise NotImplementedError
+
+
+class NewUserHandler(ChangeHandler):
+    """Scenario 4: create a new AD user (setup), then add it to the in-scope sync group (timed)."""
+
+    change_type = "NEW_USER"
+    scenario = "4_new_user"
+    slug = "new-user"
+    required = ("sam_account_name", "first_name", "last_name")
+
+    def validate(self, params):
+        p = super().validate(params)
+        base = p["sam_account_name"]
+        check_test_name(base)
+        if not SAM_PATTERN.match(base):
+            raise RunError("sam_account_name may only contain letters, digits and underscore")
+        if len(base) > BASE_MAX_LEN:
+            raise RunError(
+                f"sam_account_name base '{base}' is {len(base)} characters; at most {BASE_MAX_LEN} "
+                f"allowed (a '_' + {SUFFIX_DIGITS}-digit suffix is appended, AD limit is {SAM_MAX_LEN})"
+            )
+        return p
+
+    @staticmethod
+    def make_sam_account_name(base):
+        return f"{base}_{secrets.randbelow(10 ** SUFFIX_DIGITS):0{SUFFIX_DIGITS}d}"
+
+    def setup(self, ctx, params, run_id):
+        sam = self.make_sam_account_name(params["sam_account_name"])
+        try:
+            ctx.ds_data.create_user(
+                DirectoryId=DIRECTORY_ID,
+                SAMAccountName=sam,
+                GivenName=params["first_name"],
+                Surname=params["last_name"],
+                ClientToken=f"{run_id}-setup",
+            )
+        except ClientError as err:
+            raise RunError(f"ds-data create-user failed for {sam}: {err}") from err
+        print(f"Created AD user {sam} (disabled, no password; this does not prevent sync)")
+        return {**params, "final_sam_account_name": sam}
+
+    def record_fields(self, resolved):
+        sam = resolved["final_sam_account_name"]
+        return {
+            "target": {
+                "type": "USER",
+                "sam_account_name": sam,
+                "idc_username": f"{sam}@{DOMAIN}",
+            },
+            "change": {
+                "operation": "add-group-member",
+                "group": SYNC_GROUP,
+                "member": sam,
+                "first_name": resolved["first_name"],
+                "last_name": resolved["last_name"],
+            },
+        }
+
+    def execute(self, ctx, resolved, client_token):
+        sam = resolved["final_sam_account_name"]
+        before = read_group_when_changed(ctx, SYNC_GROUP)
+        local_call_time = ctx.now()
+        try:
+            ctx.ds_data.add_group_member(
+                DirectoryId=DIRECTORY_ID,
+                GroupName=SYNC_GROUP,
+                MemberName=sam,
+                ClientToken=client_token,
+            )
+        except ClientError as err:
+            raise RunError(f"ds-data add-group-member failed: {err}") from err
+
+        # T0 is accepted only if the group's WhenChanged moved past the pre-change read.
+        for attempt in range(T0_READ_ATTEMPTS):
+            after = read_group_when_changed(ctx, SYNC_GROUP)
+            if after > before:
+                return {
+                    "t_ad_before": iso(before),
+                    "t_ad": iso(after),
+                    "t_ad_epoch": int(after.timestamp()),
+                    "t_ad_source": f"ds-data describe-group {SYNC_GROUP} OtherAttributes.WhenChanged",
+                    "local_t0_sanity": local_call_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+                }
+            if attempt < T0_READ_ATTEMPTS - 1:
+                ctx.sleep(T0_READ_INTERVAL_SECONDS)
+        raise RunError(
+            f"{SYNC_GROUP} WhenChanged did not advance after add-group-member "
+            f"(still {iso(before)}); T0 could not be established"
+        )
+
+
+HANDLERS = {h.change_type: h for h in (NewUserHandler(),)}
+
+
+# --------------------------------------------------------------------------- #
+# Run record
+# --------------------------------------------------------------------------- #
+def build_record(handler, resolved, run_id, client_token, created):
+    return {
+        "run_id": run_id,
+        "scenario": handler.scenario,
+        "status": "PENDING",
+        "created_at": iso(created),
+        "deadline": iso(created + timedelta(hours=RUN_DEADLINE_HOURS)),
+        "directory_id": DIRECTORY_ID,
+        "identity_store_id": IDENTITY_STORE_ID,
+        "client_token": client_token,
+        **handler.record_fields(resolved),
+    }
+
+
+def put_record(ctx, record):
+    try:
+        ctx.table.put_item(Item=record, ConditionExpression="attribute_not_exists(run_id)")
+    except ClientError as err:
+        raise RunError(f"could not create run record {record['run_id']}: {err}") from err
+
+
+def mark_aborted(ctx, run_id, message):
+    """Best effort: flag the run so it is not mistaken for a timeout."""
+    try:
+        ctx.table.update_item(
+            Key={"run_id": run_id},
+            UpdateExpression="SET #s = :aborted, #e = :err",
+            ConditionExpression="#s IN (:pending, :armed)",
+            ExpressionAttributeNames={"#s": "status", "#e": "error"},
+            ExpressionAttributeValues={
+                ":aborted": "ABORTED",
+                ":err": message[:1000],
+                ":pending": "PENDING",
+                ":armed": "ARMED",
+            },
+        )
+    except ClientError as err:
+        print(f"warning: could not mark run {run_id} ABORTED: {err}", file=sys.stderr)
+
+
+def wait_for_armed(ctx, run_id):
+    """Block until the poller arms the run. AD is never changed unless this returns."""
+    waited = 0
+    while True:
+        item = ctx.table.get_item(Key={"run_id": run_id}, ConsistentRead=True).get("Item", {})
+        status = item.get("status")
+        if status == "ARMED":
+            return
+        if status == "INVALID_BASELINE":
+            raise BaselineRejected(f"baseline rejected by the poller: {item.get('error', 'unknown reason')}")
+        if status not in ("PENDING", None):
+            raise RunError(f"unexpected run status while waiting to arm: {status}")
+        if waited >= ARM_TIMEOUT_SECONDS:
+            raise RunError(
+                f"run was not ARMED within {ARM_TIMEOUT_SECONDS}s "
+                "(is the poller deployed and its schedule ENABLED?)"
+            )
+        ctx.sleep(ARM_POLL_SECONDS)
+        waited += ARM_POLL_SECONDS
+
+
+def write_t0(ctx, run_id, t0_fields):
+    names = {f"#{k}": k for k in t0_fields}
+    values = {f":{k}": v for k, v in t0_fields.items()}
+    expr = "SET " + ", ".join(f"#{k} = :{k}" for k in t0_fields)
+    ctx.table.update_item(
+        Key={"run_id": run_id},
+        UpdateExpression=expr,
+        ExpressionAttributeNames=names,
+        ExpressionAttributeValues=values,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Orchestration
+# --------------------------------------------------------------------------- #
+def load_input(path):
+    try:
+        with open(path, encoding="utf-8-sig") as fh:  # utf-8-sig tolerates a Windows BOM
+            data = json.load(fh)
+    except OSError as err:
+        raise RunError(f"cannot read input file: {err}") from err
+    except json.JSONDecodeError as err:
+        raise RunError(f"input file is not valid JSON: {err}") from err
+    if not isinstance(data, dict):
+        raise RunError("input JSON must be an object")
+    return data
+
+
+def select_handler(data):
+    change_type = data.get("change_type")
+    handler = HANDLERS.get(change_type)
+    if handler is None:
+        raise RunError(f"unsupported change_type {change_type!r}; supported: {sorted(HANDLERS)}")
+    return handler
+
+
+def run(ctx, data):
+    handler = select_handler(data)
+    params = handler.validate(data)
+
+    now = ctx.now()
+    run_id = new_run_id(handler.slug, now)
+    client_token = f"{run_id}-change"
+
+    resolved = handler.setup(ctx, params, run_id)
+    record = build_record(handler, resolved, run_id, client_token, now)
+    try:
+        put_record(ctx, record)
+    except RunError:
+        print(f"warning: setup already happened but the run record failed; "
+              f"AD object(s) may need manual cleanup: {record['target']}", file=sys.stderr)
+        raise
+    print(f"Run {run_id} created (PENDING); waiting for the poller to arm it...")
+
+    try:
+        wait_for_armed(ctx, run_id)
+    except BaselineRejected:
+        raise  # the poller already set INVALID_BASELINE; leave that status untouched
+    except RunError as err:
+        mark_aborted(ctx, run_id, str(err))
+        raise
+    print("Run ARMED; making the timed AD change...")
+
+    try:
+        t0 = handler.execute(ctx, resolved, client_token)
+        write_t0(ctx, run_id, t0)
+    except (RunError, ClientError) as err:
+        mark_aborted(ctx, run_id, str(err))
+        raise RunError(str(err)) from err
+
+    print(f"Done. T0 (AD WhenChanged) = {t0['t_ad']}")
+    print(f"  run_id            : {run_id}")
+    print(f"  target            : {record['target']}")
+    print("The poller will record T1 when the change appears in IAM Identity Center.")
+    return run_id
+
+
+def check_configuration():
+    values = {"DOMAIN": DOMAIN, "AD-DIRECTORY-ID": DIRECTORY_ID,
+              "IDENTITY-STORE-ID": IDENTITY_STORE_ID, "SYNC-GROUP": SYNC_GROUP}
+    missing = [name for name, value in values.items() if value in PLACEHOLDERS]
+    if missing:
+        raise RunError(f"set the constants at the top of the script first (still placeholders: {missing})")
+
+
+def main(argv):
+    if len(argv) != 2:
+        print(f"usage: python {argv[0]} INPUT.json", file=sys.stderr)
+        return 2
+    try:
+        check_configuration()
+        data = load_input(argv[1])
+        ctx = Context(
+            ds_data=boto3.client("ds-data", region_name=REGION),
+            table=boto3.resource("dynamodb", region_name=REGION).Table(TABLE_NAME),
+        )
+        run(ctx, data)
+        return 0
+    except RunError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
