@@ -1,0 +1,157 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: AD->IDC Sync Test Harness - AWS Active Directory to AWS Identity Center Synchronization Time Test Harness
+
+Parameters:
+  DirectoryId:
+    Type: String
+    Default: AD-DIRECTORY-ID
+    Description: AWS Managed Microsoft AD directory ID under test (informational; passed to the Lambdas for log context).
+  IdentityStoreId:
+    Type: String
+    Default: IDENTITY-STORE-ID
+    Description: IAM Identity Center identity store ID that the poller reads.
+  TableName:
+    Type: String
+    Default: ad-idc-sync-runs
+    Description: Name of the DynamoDB run table.
+  PollSchedule:
+    Type: String
+    Default: rate(1 minute)
+    Description: Poller schedule expression (design default is every 1 minute).
+  ScheduleState:
+    Type: String
+    Default: ENABLED
+    AllowedValues: [ENABLED, DISABLED]
+    Description: Set to DISABLED between experiments to avoid idle poller invocations.
+  LogRetentionDays:
+    Type: Number
+    Default: 30
+    Description: CloudWatch Logs retention for both Lambdas.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [arm64]
+    Handler: app.lambda_handler
+    Timeout: 60
+    MemorySize: 256
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref RunTable
+        IDENTITY_STORE_ID: !Ref IdentityStoreId
+        DIRECTORY_ID: !Ref DirectoryId
+
+Resources:
+  # One item per run. Key design and fields: docs/harness-design.md §4.
+  RunTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref TableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: run_id
+          AttributeType: S
+        - AttributeName: scenario
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: S
+      KeySchema:
+        - AttributeName: run_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: by-scenario
+          KeySchema:
+            - AttributeName: scenario
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  PollerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-poller
+      RetentionInDays: !Ref LogRetentionDays
+
+  RecorderLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-recorder
+      RetentionInDays: !Ref LogRetentionDays
+
+  # Arms PENDING runs and detects T1 for ARMED runs (§6.1).
+  PollerFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: PollerLogGroup
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-poller
+      Description: Arms PENDING runs (baseline) and records T1 by polling the identity store.
+      CodeUri: src/poller/
+      ReservedConcurrentExecutions: 1 # ticks must not overlap
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: RunTableAccess
+              Effect: Allow
+              Action:
+                - dynamodb:Scan
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt RunTable.Arn
+            - Sid: IdentityStoreReadOnly
+              Effect: Allow
+              Action:
+                - identitystore:DescribeUser
+                - identitystore:DescribeGroup
+                - identitystore:GetUserId
+                - identitystore:IsMemberInGroups
+              # identitystore authorises against identitystore, user and group resource
+              # ARNs; "*" is used because only read actions are granted.
+              Resource: "*"
+      Events:
+        Tick:
+          Type: Schedule
+          Properties:
+            Schedule: !Ref PollSchedule
+            State: !Ref ScheduleState
+
+  # Writes the push-based t1_event for corroboration (§6.2).
+  RecorderFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: RecorderLogGroup
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-recorder
+      Description: Records t1_event from aws.identitystore EventBridge events.
+      CodeUri: src/recorder/
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: RunTableAccess
+              Effect: Allow
+              Action:
+                - dynamodb:Scan
+                - dynamodb:UpdateItem
+              Resource: !GetAtt RunTable.Arn
+      Events:
+        IdentityStoreChange:
+          Type: CloudWatchEvent # default event bus, eu-west-1 where IDC is enabled
+          Properties:
+            Pattern:
+              source:
+                - aws.identitystore
+
+Outputs:
+  RunTableName:
+    Description: DynamoDB run table (used by the run script).
+    Value: !Ref RunTable
+  RunTableArn:
+    Description: Run table ARN (grant the run script PutItem/GetItem/UpdateItem on this).
+    Value: !GetAtt RunTable.Arn
+  PollerFunctionName:
+    Value: !Ref PollerFunction
+  RecorderFunctionName:
+    Value: !Ref RecorderFunction
