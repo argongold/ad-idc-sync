@@ -150,7 +150,9 @@ Sub-minute polling, if ever needed, would call for a Step Functions loop instead
 
 ### 6.2 Recorder Lambda (event-driven)
 
-Matches EventBridge events with source `aws.identitystore` on the default bus. Delivery is at-least-once, unordered and not time-guaranteed (per AWS), so the Lambda is idempotent, uses the event's change-time field, and writes only the `t1_event*` fields. Events carry no attribute values, so the poller (not the recorder) remains the authority on *what* changed. See [`t1-polling-design-options.md`](t1-polling-design-options.md).
+Receives events from a rule on the default bus with source `aws.identitystore` **and** the documented `detail-type` values (`User|Group Created/Updated/Deleted`, `GroupMembership Created/Deleted`; exact capitalisation and spacing). The `detail-type` filter is required because CloudTrail also delivers Identity Store API calls to EventBridge under the same source. Delivery is at-least-once, unordered and not time-guaranteed (per AWS), so the Lambda is idempotent, uses the event's top-level `time` (whole seconds) as the change time, takes the request ID from `detail["request-id"]`, and writes only the `t1_event*` fields. Events carry no attribute values and no username, so the poller (not the recorder) remains the authority on *what* changed.
+
+Matching a run: exact `detail-type` per scenario (1 `User Updated`; 2 `GroupMembership Created`; 3 `GroupMembership Deleted`; 4 `User Created`; 5 `User Deleted`/`Group Deleted`) plus the target IDs in `detail` (`user.id`, `member.user.id`, `group.id`). Scenario 4 has no IDs up front, so the recorder calls `identitystore:DescribeUser` on `detail.user.id` and compares `UserName` with the run's `idc_username`. Events older than the run's `created_at` and events for another identity store are ignored. Source: [IAM Identity Center event notifications](https://docs.aws.amazon.com/singlesignon/latest/userguide/event-notifications.html), [Set up event notifications](https://docs.aws.amazon.com/singlesignon/latest/userguide/setup-event-notifications.html). See [`t1-polling-design-options.md`](t1-polling-design-options.md).
 
 ### 6.3 Deferred T0 (deletions)
 
@@ -184,7 +186,7 @@ Attribute scenarios must use an attribute in IDC's *Attributes for access contro
 
 - **Script:** short-lived assumed-role credentials, needed for only the arm-wait plus the change (a few minutes), so the one-hour limit no longer constrains observation time. Permissions: `ds-data` read **and write** actions on the test directory (`DescribeUser`, `DescribeGroup`, `CreateUser`, `UpdateUser`, `DeleteUser`, `CreateGroup`, `DeleteGroup`, `AddGroupMember`, `RemoveGroupMember` — read access alone is not enough), DynamoDB `PutItem`/`GetItem`/`UpdateItem` on the run table.
 - **Poller Lambda role:** DynamoDB read/update on the run table; read-only `identitystore` actions on the identity store; CloudWatch Logs.
-- **Recorder Lambda role:** DynamoDB read/update on the run table; CloudWatch Logs.
+- **Recorder Lambda role:** DynamoDB scan/update on the run table; `identitystore:DescribeUser` (scenario 4 username lookup); CloudWatch Logs.
 - Least privilege throughout; role and policy definitions ship in the Service Catalog product. Tokens and credentials are never written to the run record or logs.
 - Region: **eu-west-1** (where IDC is enabled, so the identity-store events arrive on that Region's default bus).
 
