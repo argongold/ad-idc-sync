@@ -136,13 +136,30 @@ Resources:
                 - dynamodb:Scan
                 - dynamodb:UpdateItem
               Resource: !GetAtt RunTable.Arn
+            - Sid: IdentityStoreResolveNewUser
+              Effect: Allow
+              Action:
+                - identitystore:DescribeUser # scenario 4: map the new user's ID to its UserName
+              Resource: "*"
       Events:
         IdentityStoreChange:
           Type: CloudWatchEvent # default event bus, eu-west-1 where IDC is enabled
           Properties:
+            # detail-type is required: CloudTrail also delivers Identity Store API calls to
+            # EventBridge with source aws.identitystore, and a source-only rule would match those.
+            # Names must match exactly (capitalisation and spaces).
             Pattern:
               source:
                 - aws.identitystore
+              detail-type:
+                - User Created
+                - User Updated
+                - User Deleted
+                - Group Created
+                - Group Updated
+                - Group Deleted
+                - GroupMembership Created
+                - GroupMembership Deleted
 
 Outputs:
   RunTableName:

@@ -204,3 +204,4 @@ _To be populated as experiments run._
 | 2026-11-11 | Added the AWS-side harness stack (`product.template.yaml`, `src/poller`, `src/recorder`). |
 | 2026-11-11 | Manual test: a **disabled** user with **no email**, and an enabled user, both added to the in-scope sync group, both synced into IDC (~45-60 min, coarse). IDC `UserName` is exactly `<sam_account_name>@<domain>`. Run script therefore creates users without a password or email. |
 | 2026-11-11 | Added `script/run_change.py` (NEW_USER first; JSON input selected by `change_type`) and documented its input in `docs/harness-design.md` §11. |
+| 2026-11-11 | Recorder aligned with the documented `aws.identitystore` event shape: rule filters on `detail-type` (CloudTrail shares the source), request ID from `detail["request-id"]`, exact `detail-type` matching, scenario 4 matched via `describe-user` username lookup. |

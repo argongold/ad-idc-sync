@@ -236,26 +236,96 @@ def test_conditional_guard_prevents_overwrite():
 
 
 # ---------------------------- recorder ---------------------------- #
-def event(detail_type="GroupMembership Created", user="u1", group="g1", when="2026-11-10T11:03:31Z"):
+STORE = "d-1234567890"
+
+
+def event(detail_type, *, user=None, group=None, member_user=None, when="2026-11-10T11:03:31Z", store=STORE):
+    """Event shaped like the AWS docs examples (EventBridge event message structure)."""
+    detail = {
+        "identity-store": {"id": store, "tenants": {"identity-center": ["arn:aws:sso:::instance/ssoins-1"]}},
+        "event-version": "0.1",
+        "request-id": "req-1",
+    }
+    if user:
+        detail["user"] = {"id": user}
+    if group:
+        detail["group"] = {"id": group}
+    if member_user:
+        detail["member"] = {"user": {"id": member_user}}
+        detail["membership"] = {"id": "m1"}
     return {
-        "id": "evt-1",
-        "source": "aws.identitystore",
-        "detail-type": detail_type,
-        "time": when,
-        "detail": {"requestID": "req-1", "userId": user, "groupId": group},
+        "version": "0", "id": "evt-1", "detail-type": detail_type, "source": "aws.identitystore",
+        "account": "111122223333", "time": when, "region": "eu-west-1", "resources": [], "detail": detail,
     }
 
 
-def test_recorder_writes_t1_event_once():
+def process(table, ev, idstore=None):
+    return recorder.process_event(table, ev, idstore or FakeIdStore(), STORE)
+
+
+def test_recorder_group_add_records_t1_event_once_with_request_id():
     r = run("2_group_add", status="ARMED", t_ad_epoch=1_794_305_922)
     table = FakeTable([r])
-    assert recorder.process_event(table, event()) == ["r1"]
+    ev = event("GroupMembership Created", group="g1", member_user="u1")
+    assert process(table, ev) == ["r1"]
     assert table.items["r1"]["t1_event"] == "2026-11-10T11:03:31Z"
-    assert recorder.process_event(table, event()) == []  # idempotent
+    assert table.updates[0][1][":rid"] == "req-1"  # detail["request-id"], not the event id
+    assert process(table, ev) == []  # idempotent
 
 
-def test_recorder_ignores_wrong_event_kind_other_target_and_stale_events():
+def test_recorder_group_remove_and_attribute_and_deletion_matching():
+    table = FakeTable([run("3_group_remove", status="ARMED")])
+    assert process(table, event("GroupMembership Deleted", group="g1", member_user="u1")) == ["r1"]
+
+    table = FakeTable([run("1_attribute_change", status="ARMED")])
+    assert process(table, event("User Updated", user="u1")) == ["r1"]
+
+    table = FakeTable([run("5_deletion", status="ARMED")])
+    assert process(table, event("User Deleted", user="u1")) == ["r1"]
+
+    r = run("5_deletion", status="ARMED")
+    r["target"]["type"] = "GROUP"
+    table = FakeTable([r])
+    assert process(table, event("Group Deleted", group="g1")) == ["r1"]
+
+
+def test_recorder_ignores_wrong_detail_type_target_group_and_stale_events():
     table = FakeTable([run("2_group_add", status="ARMED")])
-    assert recorder.process_event(table, event(detail_type="User Updated")) == []
-    assert recorder.process_event(table, event(user="other", group="other")) == []
-    assert recorder.process_event(table, event(when="2020-01-01T00:00:00Z")) == []
+    assert process(table, event("User Updated", user="u1")) == []  # wrong kind
+    assert process(table, event("GroupMembership Created", group="g1", member_user="other")) == []
+    assert process(table, event("GroupMembership Created", group="other", member_user="u1")) == []
+    stale = event("GroupMembership Created", group="g1", member_user="u1", when="2020-01-01T00:00:00Z")
+    assert process(table, stale) == []
+    assert "t1_event" not in table.items["r1"]
+
+
+def test_recorder_ignores_other_identity_store():
+    table = FakeTable([run("1_attribute_change", status="ARMED")])
+    assert process(table, event("User Updated", user="u1", store="d-other")) == []
+
+
+def test_recorder_detail_type_must_match_exactly():
+    table = FakeTable([run("2_group_add", status="ARMED")])
+    ev = event("Group Membership Created", group="g1", member_user="u1")
+    assert process(table, ev) == []
+
+
+def test_recorder_new_user_matched_by_username_lookup():
+    r = run("4_new_user", status="ARMED")
+    table = FakeTable([r])
+    store = FakeIdStore(users={"u9": {"UserName": "newuser"}})
+    assert process(table, event("User Created", user="u9"), store) == ["r1"]
+
+
+def test_recorder_new_user_ignores_other_users_and_lookup_errors():
+    table = FakeTable([run("4_new_user", status="ARMED")])
+    other = FakeIdStore(users={"u9": {"UserName": "someone-else"}})
+    assert process(table, event("User Created", user="u9"), other) == []
+    assert process(table, event("User Created", user="missing"), FakeIdStore()) == []  # not found
+
+
+def test_recorder_event_without_time_is_ignored():
+    table = FakeTable([run("1_attribute_change", status="ARMED")])
+    ev = event("User Updated", user="u1")
+    del ev["time"]
+    assert process(table, ev) == []

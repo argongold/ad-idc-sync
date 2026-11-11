@@ -34,7 +34,7 @@ The poller Lambda checks the identity store each tick; T1 = first tick where the
 
 ### Option 1B — EventBridge `aws.identitystore` events (push) — **parallel corroboration**
 
-**Confirmed supported.** IAM Identity Center Identity Store emits events to the **default event bus** in the account and Region where the instance is enabled (org instance → management account). An EventBridge rule matching event source `aws.identitystore` targets the **recorder Lambda**.
+**Confirmed supported.** IAM Identity Center Identity Store emits events to the **default event bus** in the account and Region where the instance is enabled (org instance → management account). An EventBridge rule matching event source `aws.identitystore` **and the documented `detail-type` values** (e.g. `GroupMembership Created`) targets the **recorder Lambda**; `detail-type` is required because CloudTrail also delivers Identity Store API calls to EventBridge with the same source.
 
 - **Event types (`detail-type`):** `User Created/Updated/Deleted`, `Group Created/Updated/Deleted`, `GroupMembership Created/Deleted`, plus `IdentityStore Created/Updated/Deleted`. Covers all five README §6.1 scenarios.
 - **Event contents:** identity store ID; IDC instance ARNs; the changed object's ID/ARN (membership events include both user and group); the **request ID**; and **the time of the change** plus the Region.
