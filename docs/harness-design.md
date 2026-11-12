@@ -225,6 +225,16 @@ Invoked as `python run_change.py INPUT.json` (credentials from the shell environ
 
 `NEW_USER` appends `_<6 random digits>` to the base (`test1_user1_483920`; 20-char `sAMAccountName` limit), creates the user through `ds-data` **without a password or email** (the user is created disabled; verified 2026-11-11 that this does not prevent sync), then performs the timed `add-group-member` into `SYNC_GROUP` after the run is `ARMED`. The IDC username stored in the run record is `<sam_account_name>@<DOMAIN>`, matching the identity store's `UserName`. The script never deletes users; test users stay until removed via a `DELETION` run or manually.
 
+## 12. Repeated runs (`script/run_change_repeatedly.py`)
+
+Collects many `NEW_USER` samples in one session: `python run_change_repeatedly.py --runs 60 --interval-minutes 6 --jitter-minutes 2`. It imports `run_change` and calls `run()` in-process for each iteration.
+
+- **Spacing:** start-to-start interval plus a random jitter (default 6 min ± 2). A fixed spacing would sample the sync cycle at a few repeating phases; the jitter spreads the samples. A run or key refresh that overruns the interval makes the next run start immediately and is reported as `late_seconds`; the spacing restarts from the actual start, so there are no catch-up bursts.
+- **Credentials:** takes the management-account keys from the environment (or a paste), assumes `MEMBER_ROLE_ARN` itself and renews that session when under 15 minutes remain (the chained-role limit is 1 hour per session). When the management keys expire it pauses, rings the console bell and asks for the portal's pasted `set AWS_...` lines in the same window; keys are kept in memory only. Unattended running is limited by the management keys' lifetime (about 1 hour with the current permission set), so expect to paste fresh keys roughly hourly unless that session duration is raised.
+- **Safety:** same `test` prefix rule as the single-run script; stops after 3 consecutive failures (`--max-consecutive-failures`), on Ctrl+C, or when the next start would pass `--max-hours`. On Windows it asks the OS not to sleep while it runs.
+- **Output:** `repeat_runs_<UTC time>.csv` with one row per run (planned/actual start, lateness, outcome, `run_id`, final usernames, `t_ad`, duration, error). The usernames can be reused as scenario 5 targets. Latency itself is read from the DynamoDB run records, not from this CSV.
+- The poller schedule must stay `ENABLED` until every run is `OBSERVED` or `TIMEOUT` (runs started late in the session may need up to the 4-hour deadline).
+
 ## References
 
 - Directory Service Data attributes (`WhenChanged` listed as ReadOnly for User and Group): https://docs.aws.amazon.com/directoryservice/latest/admin-guide/ad_data_attributes.html

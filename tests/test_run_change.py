@@ -174,10 +174,23 @@ def test_script_does_not_change_ad_when_arming_times_out():
 
 def test_add_member_failure_marks_aborted():
     ds, table = FakeDsData(fail_add=True), FakeTable()
-    with pytest.raises(rc.RunError, match="add-group-member failed"):
+    with pytest.raises(rc.RunError, match="add-group-member failed") as exc:
         rc.run(ctx(ds, table), VALID)
     (run_id,) = table.items
     assert table.items[run_id]["status"] == "ABORTED"
+    assert exc.value.run_id == run_id  # lets callers (the repeat helper) log the failed run
+
+
+def test_make_context_uses_the_given_session():
+    class Session:
+        def client(self, name, region_name=None):
+            return ("client", name, region_name)
+
+        def resource(self, name, region_name=None):
+            return type("R", (), {"Table": lambda self, t: ("table", t)})()
+
+    c = rc.make_context(Session())
+    assert c.ds_data == ("client", "ds-data", "eu-west-1") and c.table == ("table", rc.TABLE_NAME)
 
 
 def test_t0_not_established_marks_aborted():

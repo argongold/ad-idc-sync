@@ -61,6 +61,8 @@ SAM_PATTERN = re.compile(r"^[A-Za-z0-9_]+$")
 class RunError(Exception):
     """Expected failure; message is shown to the user."""
 
+    run_id = None  # set by run() once the run has an ID
+
 
 class BaselineRejected(RunError):
     """The poller marked the run INVALID_BASELINE; AD must not be changed."""
@@ -341,11 +343,20 @@ def select_handler(data):
 
 
 def run(ctx, data):
+    """Perform one run. On failure the RunError carries `run_id` (None if it failed before one existed)."""
     handler = select_handler(data)
     params = handler.validate(data)
 
     now = ctx.now()
     run_id = new_run_id(handler.slug, now)
+    try:
+        return _run(ctx, handler, params, run_id, now)
+    except RunError as err:
+        err.run_id = run_id
+        raise
+
+
+def _run(ctx, handler, params, run_id, now):
     client_token = f"{run_id}-change"
 
     resolved = handler.setup(ctx, params, run_id)
@@ -389,6 +400,15 @@ def check_configuration():
         raise RunError(f"set the constants at the top of the script first (still placeholders: {missing})")
 
 
+def make_context(session=None):
+    """AWS clients for one or more runs. `session` defaults to the standard credential chain."""
+    session = session or boto3.Session(region_name=REGION)
+    return Context(
+        ds_data=session.client("ds-data", region_name=REGION),
+        table=session.resource("dynamodb", region_name=REGION).Table(TABLE_NAME),
+    )
+
+
 def main(argv):
     if len(argv) != 2:
         print(f"usage: python {argv[0]} INPUT.json", file=sys.stderr)
@@ -396,11 +416,7 @@ def main(argv):
     try:
         check_configuration()
         data = load_input(argv[1])
-        ctx = Context(
-            ds_data=boto3.client("ds-data", region_name=REGION),
-            table=boto3.resource("dynamodb", region_name=REGION).Table(TABLE_NAME),
-        )
-        run(ctx, data)
+        run(make_context(), data)
         return 0
     except RunError as err:
         print(f"error: {err}", file=sys.stderr)

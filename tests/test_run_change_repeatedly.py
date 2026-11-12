@@ -1,0 +1,324 @@
+"""Unit tests for script/run_change_repeatedly.py (fakes only, no AWS access)."""
+
+import csv
+import importlib.util
+import os
+import random
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from botocore.exceptions import ClientError
+
+ROOT = os.path.dirname(os.path.dirname(__file__))
+spec = importlib.util.spec_from_file_location(
+    "run_change_repeatedly", os.path.join(ROOT, "script", "run_change_repeatedly.py")
+)
+rr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rr)
+rc = rr.rc  # the run_change module the helper actually uses
+
+
+def client_error(code):
+    return ClientError({"Error": {"Code": code, "Message": code}}, "op")
+
+
+# ---------------------------- pasted credential parsing ---------------------------- #
+TOKEN = "IQoJb3JpZ2luX2VjEJr//////////wEaCWV1LXdlc3QtMSJHMEUCIQDabc+/xyz=="
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        ("set AWS_ACCESS_KEY_ID=ASIAEXAMPLE", ("AWS_ACCESS_KEY_ID", "ASIAEXAMPLE")),
+        ("SET aws_secret_access_key=abc/def+ghi", ("AWS_SECRET_ACCESS_KEY", "abc/def+ghi")),
+        (f"set AWS_SESSION_TOKEN={TOKEN}", ("AWS_SESSION_TOKEN", TOKEN)),  # '=' padding kept
+        ('$Env:AWS_ACCESS_KEY_ID="ASIAEXAMPLE"', ("AWS_ACCESS_KEY_ID", "ASIAEXAMPLE")),
+        ("export AWS_SECRET_ACCESS_KEY=abc", ("AWS_SECRET_ACCESS_KEY", "abc")),
+        ("aws_access_key_id = ASIAEXAMPLE", ("AWS_ACCESS_KEY_ID", "ASIAEXAMPLE")),
+        ("[123456789012_Admin]", None),
+        ("", None),
+        ("set AWS_ACCESS_KEY_ID=", None),
+        ("rem some comment", None),
+    ],
+)
+def test_parse_key_line(line, expected):
+    assert rr.parse_key_line(line) == expected
+
+
+def test_collect_keys_from_a_paste_with_noise():
+    lines = iter([
+        "", "[profile]", "set AWS_ACCESS_KEY_ID=A", "set AWS_SECRET_ACCESS_KEY=S", "junk", f"set AWS_SESSION_TOKEN={TOKEN}",
+    ])
+    keys = rr.collect_keys(lambda: next(lines), say=lambda *_: None)
+    assert keys == {"AWS_ACCESS_KEY_ID": "A", "AWS_SECRET_ACCESS_KEY": "S", "AWS_SESSION_TOKEN": TOKEN}
+
+
+def test_collect_keys_quit_and_eof_abort():
+    with pytest.raises(KeyboardInterrupt):
+        rr.collect_keys(lambda: "q", say=lambda *_: None)
+
+    def eof():
+        raise EOFError
+
+    with pytest.raises(KeyboardInterrupt):
+        rr.collect_keys(eof, say=lambda *_: None)
+
+
+def test_keys_from_env():
+    full = {"AWS_ACCESS_KEY_ID": "a", "AWS_SECRET_ACCESS_KEY": "b", "AWS_SESSION_TOKEN": "c"}
+    assert rr.keys_from_env(full) == full
+    assert rr.keys_from_env({**full, "AWS_SESSION_TOKEN": ""}) is None
+    assert rr.keys_from_env({}) is None
+
+
+# ---------------------------- credential manager ---------------------------- #
+class FakeSts:
+    def __init__(self, owner):
+        self.owner = owner
+
+    def assume_role(self, **kw):
+        self.owner.assume_calls.append(kw)
+        if self.owner.error:
+            raise self.owner.error
+        return {"Credentials": {
+            "AccessKeyId": f"AK{len(self.owner.assume_calls)}", "SecretAccessKey": "s",
+            "SessionToken": "t", "Expiration": self.owner.expiry(),
+        }}
+
+
+class FakeSession:
+    def __init__(self, owner, **kw):
+        self.owner, self.kw = owner, kw
+
+    def client(self, name):
+        assert name == "sts"
+        return FakeSts(self.owner)
+
+
+class Env:
+    def __init__(self):
+        self.now = datetime(2026, 11, 12, 18, 0, tzinfo=timezone.utc)
+        self.assume_calls = []
+        self.error = None
+        self.lifetime = timedelta(hours=1)
+
+    def expiry(self):
+        return self.now + self.lifetime
+
+    def factory(self, **kw):
+        return FakeSession(self, **kw)
+
+
+KEYS = {"AWS_ACCESS_KEY_ID": "a", "AWS_SECRET_ACCESS_KEY": "b", "AWS_SESSION_TOKEN": "c"}
+
+
+def manager(env):
+    m = rr.CredentialManager("arn:aws:iam::1:role/R", "eu-west-1", session_factory=env.factory, now=lambda: env.now)
+    m.set_management_keys(KEYS)
+    return m
+
+
+def test_member_session_is_cached_then_renewed_when_low():
+    env = Env()
+    m = manager(env)
+    first = m.member_session()
+    assert m.member_session() is first and len(env.assume_calls) == 1
+    assert env.assume_calls[0]["DurationSeconds"] == 3600 and env.assume_calls[0]["RoleArn"].endswith("role/R")
+    env.now += timedelta(minutes=50)  # 10 min left < 15 min margin
+    assert m.member_session() is not first and len(env.assume_calls) == 2
+
+
+def test_expired_management_keys_raise_credentials_expired():
+    env = Env()
+    env.error = client_error("ExpiredToken")
+    with pytest.raises(rr.CredentialsExpired):
+        manager(env).member_session()
+
+
+def test_other_assume_role_errors_propagate():
+    env = Env()
+    env.error = client_error("AccessDenied")
+    with pytest.raises(ClientError):
+        manager(env).member_session()
+
+
+def test_new_keys_reset_the_member_session():
+    env = Env()
+    m = manager(env)
+    m.member_session()
+    m.set_management_keys(KEYS)
+    m.member_session()
+    assert len(env.assume_calls) == 2
+
+
+def test_no_keys_means_expired():
+    m = rr.CredentialManager("arn", "eu-west-1")
+    with pytest.raises(rr.CredentialsExpired):
+        m.member_session()
+
+
+# ---------------------------- scheduling ---------------------------- #
+def test_interval_jitter_bounds_and_floor():
+    s = rr.Settings(interval_minutes=6, jitter_minutes=2)
+    rng = random.Random(1)
+    values = [rr.next_interval_seconds(s, rng) for _ in range(500)]
+    assert min(values) >= 4 * 60 and max(values) <= 8 * 60
+    assert len({round(v) for v in values}) > 50  # actually varied
+    assert rr.next_interval_seconds(rr.Settings(interval_minutes=1, jitter_minutes=0.99), random.Random(2)) >= 60
+
+
+def test_build_input_is_valid_for_the_handler():
+    s = rr.Settings(base_name="test1_user1")
+    data = rr.build_input(s, 7)
+    assert data["last_name"] == "Run007"
+    rc.NewUserHandler().validate(data)
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1_000_000.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def loop(settings, monkeypatch, outcomes, clock=None, get_context=None, refresh=None, run_seconds=120, seed=3):
+    """Drive run_loop with a fake clock; `outcomes` is a list of run_id strings or exceptions."""
+    clock = clock or Clock()
+    rows, starts = [], []
+    outcomes = list(outcomes)
+
+    def fake_run(ctx, data):
+        starts.append(clock())
+        clock.t += run_seconds
+        out = outcomes.pop(0)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    monkeypatch.setattr(rc, "run", fake_run)
+    ctx = type("C", (), {"table": type("T", (), {"get_item": lambda self, **kw: {"Item": {
+        "target": {"sam_account_name": "test1_user1_000001", "idc_username": "test1_user1_000001@d"},
+        "t_ad": "2026-11-12T14:03:44Z"}}})()})()
+    summary = rr.run_loop(
+        settings, get_context or (lambda: ctx), refresh or (lambda reason: None), rows.append,
+        clock=clock, sleep=clock.sleep, rng=random.Random(seed),
+    )
+    return summary, rows, starts
+
+
+def test_all_runs_complete_with_start_to_start_spacing(monkeypatch):
+    s = rr.Settings(runs=5, interval_minutes=6, jitter_minutes=2)
+    summary, rows, starts = loop(s, monkeypatch, [f"id{i}" for i in range(5)])
+    assert summary == {"ok": 5, "failed": 0, "completed": 5}
+    gaps = [b - a for a, b in zip(starts, starts[1:])]
+    assert all(4 * 60 - 1 <= g <= 8 * 60 + 1 for g in gaps)  # 120 s of run time is inside the interval
+    assert len({round(g) for g in gaps}) > 1  # jittered, not fixed
+    assert [r["run_id"] for r in rows] == [f"id{i}" for i in range(5)]
+    assert rows[0]["sam_account_name"] == "test1_user1_000001" and rows[0]["outcome"] == "OK"
+    assert rows[0]["duration_seconds"] == 120
+
+
+def test_run_longer_than_interval_starts_next_immediately(monkeypatch):
+    s = rr.Settings(runs=3, interval_minutes=2, jitter_minutes=0)
+    summary, rows, starts = loop(s, monkeypatch, ["a", "b", "c"], run_seconds=300)
+    assert [b - a for a, b in zip(starts, starts[1:])] == [300, 300]
+    assert rows[1]["late_seconds"] == 180
+
+
+def test_failures_are_logged_with_run_id_and_do_not_stop_the_loop(monkeypatch):
+    err = rc.RunError("add-group-member failed")
+    err.run_id = "new-user-x"
+    s = rr.Settings(runs=3, interval_minutes=2, jitter_minutes=0)
+    summary, rows, _ = loop(s, monkeypatch, ["a", err, "c"])
+    assert summary == {"ok": 2, "failed": 1, "completed": 3}
+    assert rows[1]["outcome"] == "FAILED" and rows[1]["run_id"] == "new-user-x"
+    assert "add-group-member failed" in rows[1]["error"]
+
+
+def test_stops_after_consecutive_failures(monkeypatch):
+    s = rr.Settings(runs=10, interval_minutes=2, jitter_minutes=0, max_consecutive_failures=3)
+    boom = rc.RunError("nope")
+    summary, rows, _ = loop(s, monkeypatch, [boom, boom, boom, "never"])
+    assert summary["stopped_early"] and summary["completed"] == 3 and len(rows) == 3
+
+
+def test_a_success_resets_the_failure_count(monkeypatch):
+    s = rr.Settings(runs=6, interval_minutes=2, jitter_minutes=0, max_consecutive_failures=3)
+    boom = rc.RunError("nope")
+    summary, _, _ = loop(s, monkeypatch, [boom, boom, "ok", boom, boom, "ok"])
+    assert summary == {"ok": 2, "failed": 4, "completed": 6}
+
+
+def test_unexpected_exception_is_recorded_and_counted(monkeypatch):
+    s = rr.Settings(runs=2, interval_minutes=2, jitter_minutes=0)
+    summary, rows, _ = loop(s, monkeypatch, [ValueError("surprise"), "ok"])
+    assert summary["failed"] == 1 and "ValueError: surprise" in rows[0]["error"]
+
+
+def test_expired_keys_pause_for_new_keys_then_continue(monkeypatch):
+    s = rr.Settings(runs=2, interval_minutes=2, jitter_minutes=0)
+    state = {"expired": True, "prompts": []}
+    sentinel = object()
+
+    def get_context():
+        if state["expired"]:
+            raise rr.CredentialsExpired("ExpiredToken")
+        return type("C", (), {"table": type("T", (), {"get_item": lambda self, **kw: {"Item": {}}})()})()
+
+    def refresh(reason):
+        state["prompts"].append(reason)
+        state["expired"] = False
+
+    summary, rows, _ = loop(s, monkeypatch, ["a", "b"], get_context=get_context, refresh=refresh)
+    assert summary == {"ok": 2, "failed": 0, "completed": 2}
+    assert len(state["prompts"]) == 1  # asked once, not on every run
+
+
+def test_credential_failure_other_than_expiry_counts_as_failed_run(monkeypatch):
+    s = rr.Settings(runs=1, interval_minutes=2, jitter_minutes=0)
+
+    def get_context():
+        raise client_error("AccessDenied")
+
+    summary, rows, starts = loop(s, monkeypatch, [], get_context=get_context)
+    assert summary["failed"] == 1 and starts == [] and "could not get credentials" in rows[0]["error"]
+
+
+def test_max_hours_limits_new_runs(monkeypatch):
+    s = rr.Settings(runs=100, interval_minutes=10, jitter_minutes=0, max_hours=1)
+    summary, rows, starts = loop(s, monkeypatch, [f"r{i}" for i in range(100)])
+    assert 5 <= summary["completed"] <= 7  # about one hour of 10-minute runs
+
+
+# ---------------------------- argument handling and main ---------------------------- #
+def test_parse_args_defaults_and_validation(capsys):
+    s = rr.parse_args([])
+    assert (s.runs, s.interval_minutes, s.jitter_minutes) == (60, 6.0, 2.0)
+    assert s.log_path.startswith("repeat_runs_") and s.log_path.endswith(".csv")
+    with pytest.raises(SystemExit):
+        rr.parse_args(["--interval-minutes", "2", "--jitter-minutes", "2"])
+    with pytest.raises(SystemExit):
+        rr.parse_args(["--runs", "0"])
+
+
+def test_main_refuses_placeholder_role_arn(monkeypatch, capsys):
+    monkeypatch.setattr(rc, "DOMAIN", "corp.example.com")
+    monkeypatch.setattr(rc, "DIRECTORY_ID", "d-1")
+    monkeypatch.setattr(rc, "IDENTITY_STORE_ID", "d-2")
+    monkeypatch.setattr(rc, "SYNC_GROUP", "g")
+    assert rr.main([]) == 1
+    assert "MEMBER_ROLE_ARN" in capsys.readouterr().err
+
+
+def test_main_rejects_bad_base_name(monkeypatch, capsys):
+    monkeypatch.setattr(rc, "DOMAIN", "corp.example.com")
+    monkeypatch.setattr(rc, "DIRECTORY_ID", "d-1")
+    monkeypatch.setattr(rc, "IDENTITY_STORE_ID", "d-2")
+    monkeypatch.setattr(rc, "SYNC_GROUP", "g")
+    monkeypatch.setattr(rr, "MEMBER_ROLE_ARN", "arn:aws:iam::123456789012:role/R")
+    assert rr.main(["--base-name", "alice"]) == 1
+    assert "must start with 'test'" in capsys.readouterr().err
