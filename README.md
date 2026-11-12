@@ -1,7 +1,7 @@
 # AWS Managed AD → IAM Identity Center Sync Time Investigation
 
 > **Status:** In progress
-> **Last updated:** 2026-11-11
+> **Last updated:** 2026-11-12
 > **Owner:** _(add name)_
 
 ## 1. Objective
@@ -142,7 +142,7 @@ Full design in [`docs/harness-design.md`](docs/harness-design.md). In short:
 **Results store:** one DynamoDB item per run (partition key `run_id`; GSI `by-scenario` on `scenario` + `created_at`), holding the raw timestamps, the baseline, and derived fields. Raw timestamps are the source of truth.
 
 **Passive evidence:**
-- **EventBridge** `aws.identitystore` events (User/Group/GroupMembership Created/Updated/Deleted) on the default event bus — push notification of identity-store changes, carrying the change time and request ID. Delivery is at-least-once and not time-guaranteed, so it corroborates rather than replaces polling.
+- **EventBridge** `aws.identitystore` events (User/Group/GroupMembership Created/Updated/Deleted) on the default event bus — push notification of identity-store changes, carrying the change time and request ID. Delivery is at-least-once and not time-guaranteed, so it corroborates rather than replaces polling. **Observed 2026-11-12 (scenario 4): no event was emitted when an AD-synced new user appeared in IDC**, so `t1_event` is expected to be empty for AD-synced changes and the poller is the only T1 source (details in [`docs/t1-polling-design-options.md`](docs/t1-polling-design-options.md)).
 - **CloudTrail** events from `sso-directory.amazonaws.com`, `identitystore.amazonaws.com`, `ds.amazonaws.com` (also the event source for `ds-data` API calls, e.g. `DeleteUser`) — show when IDC actually updated its store and when sync cycles ran; also the T0 source for deletions.
 - **Configurable AD sync error logs** (CloudWatch/S3/Firehose) — explain a change that never appears (e.g. username conflict, expired AD credentials).
 - **Console** sync status / last-sync indicators (Directory Service and IDC).
@@ -205,3 +205,4 @@ _To be populated as experiments run._
 | 2026-11-11 | Manual test: a **disabled** user with **no email**, and an enabled user, both added to the in-scope sync group, both synced into IDC (~45-60 min, coarse). IDC `UserName` is exactly `<sam_account_name>@<domain>`. Run script therefore creates users without a password or email. |
 | 2026-11-11 | Added `script/run_change.py` (NEW_USER first; JSON input selected by `change_type`) and documented its input in `docs/harness-design.md` §11. |
 | 2026-11-11 | Recorder aligned with the documented `aws.identitystore` event shape: rule filters on `detail-type` (CloudTrail shares the source), request ID from `detail["request-id"]`, exact `detail-type` matching, scenario 4 matched via `describe-user` username lookup. |
+| 2026-11-12 | EventBridge test: with a correct, enabled `aws.identitystore` rule on the default bus (eu-west-1, same account as IDC, created before the change) and a CloudWatch Logs target, **no event** was received when a new AD user added to the sync group synced into IDC; a control `put-events` event was delivered. `t1_event` therefore expected to be empty for AD-synced changes; poller is the only T1 source. Scenarios 1, 2, 3, 5 untested. |
