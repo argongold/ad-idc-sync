@@ -94,7 +94,7 @@ def test_valid_input_passes():
     "patch,msg",
     [
         ({"sam_account_name": "alice"}, "must start with 'test'"),
-        ({"sam_account_name": "test_user_toolongx"}, "at most 13"),
+        ({"sam_account_name": "test_user_toolongx"}, "at most 15"),
         ({"sam_account_name": "test user"}, "letters, digits"),
         ({"first_name": ""}, "first_name"),
         ({"extra": "x"}, "unknown field"),
@@ -119,9 +119,9 @@ def test_unsupported_change_type():
 def test_sam_account_name_suffix_format_and_length():
     for _ in range(50):
         sam = rc.NewUserHandler.make_sam_account_name("test1_user1")
-        assert len(sam) == len("test1_user1") + 7
-        assert sam[:12] == "test1_user1_" and sam[12:].isdigit() and len(sam[12:]) == 6
-    assert len(rc.NewUserHandler.make_sam_account_name("x" * 13)) == 20
+        assert len(sam) == len("test1_user1") + 5
+        assert sam[:12] == "test1_user1_" and sam[12:].isdigit() and len(sam[12:]) == 4
+    assert len(rc.NewUserHandler.make_sam_account_name("x" * 15)) == 20
 
 
 def test_load_input_accepts_bom(tmp_path):
@@ -215,3 +215,45 @@ def test_main_rejects_placeholder_constants(tmp_path, monkeypatch):
     p.write_text(json.dumps(VALID))
     assert rc.main(["run_change.py", str(p)]) == 1
     assert rc.main(["run_change.py"]) == 2
+
+
+# ---------------------------- add_suffix=false (names supplied by the caller) ---------------------------- #
+EXACT = {"change_type": "NEW_USER", "sam_account_name": "test5_u5_4821", "first_name": "test5",
+         "last_name": "u5_4821", "add_suffix": False}
+
+
+def test_add_suffix_defaults_to_true_and_must_be_boolean():
+    assert rc.NewUserHandler().validate(VALID)["add_suffix"] is True
+    with pytest.raises(rc.RunError, match="add_suffix"):
+        rc.NewUserHandler().validate({**VALID, "add_suffix": "no"})
+
+
+def test_exact_name_is_validated_as_a_whole():
+    assert rc.NewUserHandler().validate(EXACT)["sam_account_name"] == "test5_u5_4821"
+    with pytest.raises(rc.RunError, match="at most 20"):
+        rc.NewUserHandler().validate({**EXACT, "sam_account_name": "test5_u5_4821_" + "x" * 8})
+    with pytest.raises(rc.RunError, match="must start with 'test'"):
+        rc.NewUserHandler().validate({**EXACT, "sam_account_name": "alice_u5_4821"})
+    with pytest.raises(rc.RunError, match="letters, digits"):
+        rc.NewUserHandler().validate({**EXACT, "sam_account_name": "test5-u5-4821"})
+    long_but_complete = {**EXACT, "sam_account_name": "test_" + "a" * 15}  # exactly 20 chars; nothing is appended
+    assert rc.NewUserHandler().validate(long_but_complete)["sam_account_name"] == "test_" + "a" * 15
+
+
+def test_exact_name_is_used_unchanged_end_to_end():
+    ds, table = FakeDsData(), FakeTable()
+    run_id = rc.run(ctx(ds, table), EXACT)
+    create = ds.calls[0][1]
+    assert create["SAMAccountName"] == "test5_u5_4821"  # no suffix appended
+    assert create["GivenName"] == "test5" and create["Surname"] == "u5_4821"
+    rec = table.items[run_id]
+    assert rec["target"]["sam_account_name"] == "test5_u5_4821"
+    assert rec["target"]["idc_username"] == "test5_u5_4821@corp.example.com"
+    assert ds.calls[1][1]["MemberName"] == "test5_u5_4821"
+
+
+def test_suffix_is_still_added_by_default():
+    ds, table = FakeDsData(), FakeTable()
+    rc.run(ctx(ds, table), VALID)
+    sam = ds.calls[0][1]["SAMAccountName"]
+    assert sam.startswith("test1_user1_") and len(sam) == len("test1_user1_") + 4
