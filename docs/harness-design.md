@@ -236,6 +236,15 @@ Collects many `NEW_USER` samples in one session: `python run_change_repeatedly.p
 - **Output:** `repeat_runs_<UTC time>.csv` with one row per run (planned/actual start, lateness, outcome, `run_id`, final usernames, `t_ad`, duration, error). The usernames can be reused as scenario 5 targets. Latency itself is read from the DynamoDB run records, not from this CSV.
 - The poller schedule must stay `ENABLED` until every run is `OBSERVED` or `TIMEOUT` (runs started late in the session may need up to the 4-hour deadline).
 
+## 13. Analysis (`script/analyze_runs.py`)
+
+Reads the run records and produces the README §7 numbers and graphs. `python analyze_runs.py` fetches the scenario's runs from DynamoDB (via the `by-scenario` index, using the AWS credentials in the shell, region eu-west-1) into `results/<p>_runs.json` and then reports; `--report-only` reports from that saved file without AWS access; `--fetch-only` only fetches. `<p>` is the scenario name without its number (`new_user` for `4_new_user`). `--scenario` takes the stored value, `--since`/`--until` (UTC, inclusive) filter on `created_at`, `--cycle-minutes` (default 60) sets the cycle for the phase graph, `--no-graphs` skips matplotlib.
+
+- **Latency** is `t1_poll_epoch - t_ad_epoch`, recomputed from the raw timestamps (derived fields in the record are conveniences). The headline value is this upper bound; the lower bound (`t1_lower_bound_epoch`, clamped at 0) and the midpoint are kept in the CSV. Only `OBSERVED` runs with both timestamps and a non-negative latency count; other runs are listed in the status counts.
+- **Outputs** in `results/` (gitignored): `<p>_runs.csv` (one row per run), `<p>_summary.md` (status counts and the §7 table row: runs, min, median, p95, max in minutes, plus how many runs fell within the documented 2 hr / 3 hr windows; p95 is flagged as indicative below 20 runs), and graphs `<p>_latency_over_time.png`, `<p>_latency_vs_cycle_phase.png`, `<p>_timeline.png`, `<p>_distribution.png`, `<p>_observed_minute_of_hour.png`. A periodic sync shows as a sawtooth over time, a diagonal against cycle position, run bars ending in batches on the timeline, and clusters in the minute-of-hour histogram.
+- Graphs need matplotlib (`script/requirements-analysis.txt`). Fetch after the last run is `OBSERVED` or `TIMEOUT`; runs still `ARMED` are counted but excluded from the statistics.
+- Not yet implemented: overlaying real sync times from CloudTrail (README §5.1 step 1).
+
 ## References
 
 - Directory Service Data attributes (`WhenChanged` listed as ReadOnly for User and Group): https://docs.aws.amazon.com/directoryservice/latest/admin-guide/ad_data_attributes.html
