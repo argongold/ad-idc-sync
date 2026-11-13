@@ -167,11 +167,29 @@ def test_interval_jitter_bounds_and_floor():
     assert rr.next_interval_seconds(rr.Settings(interval_minutes=1, jitter_minutes=0.99), random.Random(2)) >= 60
 
 
-def test_build_input_is_valid_for_the_handler():
-    s = rr.Settings(base_name="test1_user1")
-    data = rr.build_input(s, 7)
-    assert data["last_name"] == "Run007"
-    rc.NewUserHandler().validate(data)
+def test_build_input_makes_complete_names_that_run_change_will_not_alter():
+    s = rr.Settings(start_number=5)
+    data = rr.build_input(s, 1, randbelow=lambda n: 482)
+    assert data == {
+        "change_type": "NEW_USER", "sam_account_name": "test5_u5_0482",
+        "first_name": "test5", "last_name": "u5_0482", "add_suffix": False,
+    }
+    nxt = rr.build_input(s, 2, randbelow=lambda n: 9)
+    assert nxt["sam_account_name"] == "test6_u6_0009" and nxt["first_name"] == "test6"
+    assert rc.NewUserHandler().validate(data)["sam_account_name"] == "test5_u5_0482"
+
+
+def test_names_fit_the_ad_limit_for_large_numbers():
+    s = rr.Settings(start_number=990)
+    for index in (1, 100):
+        data = rr.build_input(s, index)
+        assert len(data["sam_account_name"]) <= 20
+        rc.NewUserHandler().validate(data)
+
+
+def test_number_for_counts_from_start_number():
+    s = rr.Settings(start_number=5)
+    assert [rr.number_for(s, i) for i in (1, 2, 3)] == [5, 6, 7]
 
 
 class Clock:
@@ -201,7 +219,7 @@ def loop(settings, monkeypatch, outcomes, clock=None, get_context=None, refresh=
 
     monkeypatch.setattr(rc, "run", fake_run)
     ctx = type("C", (), {"table": type("T", (), {"get_item": lambda self, **kw: {"Item": {
-        "target": {"sam_account_name": "test1_user1_000001", "idc_username": "test1_user1_000001@d"},
+        "target": {"sam_account_name": "test1_u1_0001", "idc_username": "test1_u1_0001@d"},
         "t_ad": "2026-11-12T14:03:44Z"}}})()})()
     summary = rr.run_loop(
         settings, get_context or (lambda: ctx), refresh or (lambda reason: None), rows.append,
@@ -218,7 +236,7 @@ def test_all_runs_complete_with_start_to_start_spacing(monkeypatch):
     assert all(4 * 60 - 1 <= g <= 8 * 60 + 1 for g in gaps)  # 120 s of run time is inside the interval
     assert len({round(g) for g in gaps}) > 1  # jittered, not fixed
     assert [r["run_id"] for r in rows] == [f"id{i}" for i in range(5)]
-    assert rows[0]["sam_account_name"] == "test1_user1_000001" and rows[0]["outcome"] == "OK"
+    assert rows[0]["sam_account_name"] == "test1_u1_0001" and rows[0]["outcome"] == "OK"
     assert rows[0]["duration_seconds"] == 120
 
 
@@ -298,6 +316,7 @@ def test_max_hours_limits_new_runs(monkeypatch):
 def test_parse_args_defaults_and_validation(capsys):
     s = rr.parse_args([])
     assert (s.runs, s.interval_minutes, s.jitter_minutes) == (60, 6.0, 2.0)
+    assert (s.name_template, s.start_number) == ("test{n}_u{n}", 1)
     assert s.log_path.startswith("repeat_runs_") and s.log_path.endswith(".csv")
     with pytest.raises(SystemExit):
         rr.parse_args(["--interval-minutes", "2", "--jitter-minutes", "2"])
@@ -314,11 +333,48 @@ def test_main_refuses_placeholder_role_arn(monkeypatch, capsys):
     assert "MEMBER_ROLE_ARN" in capsys.readouterr().err
 
 
+def test_loop_passes_each_run_its_own_complete_names(monkeypatch):
+    s = rr.Settings(runs=3, interval_minutes=2, jitter_minutes=0, start_number=5)
+    seen = []
+
+    def fake_run(ctx, data):
+        seen.append(data)
+        return f"id{len(seen)}"
+
+    monkeypatch.setattr(rc, "run", fake_run)
+    clock = Clock()
+    rows = []
+    ctx = type("C", (), {"table": type("T", (), {"get_item": lambda self, **kw: {}})()})()
+    rr.run_loop(s, lambda: ctx, lambda r: None, rows.append, clock=clock, sleep=clock.sleep, rng=random.Random(1))
+    assert [d["first_name"] for d in seen] == ["test5", "test6", "test7"]
+    assert all(d["add_suffix"] is False for d in seen)
+    assert all(d["sam_account_name"] == f"{d['first_name']}_u{d['first_name'][4:]}_{d['last_name'].split('_')[1]}" for d in seen)
+    assert [r["sam_account_name"] for r in rows] == [d["sam_account_name"] for d in seen]  # logged even without a record
+
+
+def test_failed_run_still_logs_the_attempted_name(monkeypatch):
+    s = rr.Settings(runs=1, interval_minutes=2, jitter_minutes=0)
+    summary, rows, _ = loop(s, monkeypatch, [rc.RunError("create-user failed")])
+    assert rows[0]["outcome"] == "FAILED" and rows[0]["sam_account_name"]
+
+
+@pytest.mark.parametrize("args,msg", [
+    (["--name-template", "test_u"], "{n}"),
+    (["--name-template", "testu{n}"], "underscore"),
+    (["--name-template", "test{x}_u"], "placeholder"),
+    (["--start-number", "-1"], "0 or more"),
+])
+def test_parse_args_rejects_bad_templates(args, msg, capsys):
+    with pytest.raises(SystemExit):
+        rr.parse_args(args)
+    assert msg in capsys.readouterr().err
+
+
 def test_main_rejects_bad_base_name(monkeypatch, capsys):
     monkeypatch.setattr(rc, "DOMAIN", "corp.example.com")
     monkeypatch.setattr(rc, "DIRECTORY_ID", "d-1")
     monkeypatch.setattr(rc, "IDENTITY_STORE_ID", "d-2")
     monkeypatch.setattr(rc, "SYNC_GROUP", "g")
     monkeypatch.setattr(rr, "MEMBER_ROLE_ARN", "arn:aws:iam::123456789012:role/R")
-    assert rr.main(["--base-name", "alice"]) == 1
+    assert rr.main(["--name-template", "alice{n}_u{n}"]) == 1
     assert "must start with 'test'" in capsys.readouterr().err

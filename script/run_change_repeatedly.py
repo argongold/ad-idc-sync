@@ -2,12 +2,15 @@
 
 Usage (Windows cmd, after setting the management-account keys from the portal):
     python run_change_repeatedly.py [--runs 60] [--interval-minutes 6] [--jitter-minutes 2]
-                                    [--base-name test1_user1] [--max-hours 7]
+                                    [--name-template test{n}_u{n}] [--start-number 1] [--max-hours 7]
 
 What it does
     * takes the management-account keys from the environment (AWS_ACCESS_KEY_ID,
       AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN), or asks you to paste them;
     * assumes MEMBER_ROLE_ARN itself and renews that role session before it runs low;
+    * builds the complete user names itself (template + number + random digits, e.g.
+      test5_u5_4821 with first name test5 and last name u5_4821) and passes them to
+      run_change.run() with add_suffix=false, so run_change uses them exactly as given;
     * calls run_change.run() in-process once per iteration, spaced start-to-start by
       the interval plus a random jitter (so runs sample the sync cycle at varied phases);
     * when the management keys expire it pauses and asks you to paste fresh ones
@@ -23,6 +26,7 @@ import ctypes
 import os
 import random
 import re
+import secrets
 import sys
 import time
 from dataclasses import dataclass
@@ -178,8 +182,8 @@ class Settings:
     runs: int = 60
     interval_minutes: float = 6.0
     jitter_minutes: float = 2.0
-    base_name: str = "test1_user1"
-    first_name: str = "Test"
+    name_template: str = "test{n}_u{n}"  # {n} = start_number + run index - 1
+    start_number: int = 1
     max_hours: float = 0.0  # 0 = no limit
     max_consecutive_failures: int = 3
     log_path: str = ""
@@ -191,12 +195,25 @@ def next_interval_seconds(settings, rng):
     return max(60.0, (settings.interval_minutes + jitter) * 60.0)
 
 
-def build_input(settings, index):
+def number_for(settings, index):
+    return settings.start_number + index - 1
+
+
+def build_input(settings, index, randbelow=secrets.randbelow):
+    """Complete, final names for run `index` (1-based). run_change must not add anything to them.
+
+    sam_account_name = <template with n>_<random digits>; the first underscore splits it into the
+    first name (before) and last name (after), e.g. test5_u5_4821 -> test5 / u5_4821.
+    """
+    base = settings.name_template.format(n=number_for(settings, index))
+    sam = rc.NewUserHandler.make_sam_account_name(base, randbelow)
+    first_name, _, last_name = sam.partition("_")
     return {
         "change_type": "NEW_USER",
-        "sam_account_name": settings.base_name,
-        "first_name": settings.first_name,
-        "last_name": f"Run{index:03d}",
+        "sam_account_name": sam,
+        "first_name": first_name,
+        "last_name": last_name,
+        "add_suffix": False,
     }
 
 
@@ -254,13 +271,16 @@ def run_loop(settings, get_context, refresh_keys, writer, clock=time.time, sleep
             "index": index, "planned_start": utc(planned), "actual_start": utc(actual),
             "late_seconds": max(0, int(actual - planned)),
         }
-        print(f"[{index}/{settings.runs}] starting at {row['actual_start']} (late {row['late_seconds']} s)")
+        data = build_input(settings, index)
+        row["sam_account_name"] = data["sam_account_name"]
+        print(f"[{index}/{settings.runs}] {data['sam_account_name']} starting at {row['actual_start']} "
+              f"(late {row['late_seconds']} s)")
 
         run_id = None
         try:
             if context_error:
                 raise rc.RunError(context_error)
-            run_id = rc.run(ctx, build_input(settings, index))
+            run_id = rc.run(ctx, data)
             row.update(outcome="OK")
             summary["ok"] += 1
             consecutive_failures = 0
@@ -277,8 +297,9 @@ def run_loop(settings, get_context, refresh_keys, writer, clock=time.time, sleep
             print(f"  unexpected error: {type(err).__name__}: {err}", file=sys.stderr)
 
         finished = clock()
+        details = describe_run(ctx, run_id) if ctx else {}
         row.update(run_id=run_id or "", duration_seconds=int(finished - actual),
-                   **(describe_run(ctx, run_id) if ctx else {}))
+                   **{k: v for k, v in details.items() if v})
         writer(row)
         summary["completed"] += 1
 
@@ -315,19 +336,28 @@ def parse_args(argv):
     p.add_argument("--runs", type=int, default=60)
     p.add_argument("--interval-minutes", type=float, default=6.0, help="start-to-start spacing")
     p.add_argument("--jitter-minutes", type=float, default=2.0, help="random +/- added to each interval")
-    p.add_argument("--base-name", default="test1_user1", help="sam_account_name base (the script adds _NNNNNN)")
-    p.add_argument("--first-name", default="Test")
+    p.add_argument("--name-template", default="test{n}_u{n}",
+                   help="user name template; {n} counts up, then _NNNN random digits are added (default test{n}_u{n})")
+    p.add_argument("--start-number", type=int, default=1, help="value of {n} for the first run")
     p.add_argument("--max-hours", type=float, default=0.0, help="do not start runs after this many hours (0 = no limit)")
     p.add_argument("--max-consecutive-failures", type=int, default=3)
     p.add_argument("--log", default="", help="CSV path (default repeat_runs_<UTC time>.csv)")
     args = p.parse_args(argv)
     if args.runs < 1:
         p.error("--runs must be at least 1")
+    if args.start_number < 0:
+        p.error("--start-number must be 0 or more")
+    try:
+        sample = args.name_template.format(n=args.start_number)
+    except (KeyError, IndexError, ValueError):
+        p.error("--name-template may only use {n} as a placeholder")
+    if "{n}" not in args.name_template or "_" not in sample:
+        p.error("--name-template must contain {n} and an underscore (it splits the first and last name)")
     if args.interval_minutes < 1 or args.jitter_minutes < 0 or args.jitter_minutes >= args.interval_minutes:
         p.error("need --interval-minutes >= 1 and 0 <= --jitter-minutes < --interval-minutes")
     return Settings(
         runs=args.runs, interval_minutes=args.interval_minutes, jitter_minutes=args.jitter_minutes,
-        base_name=args.base_name, first_name=args.first_name, max_hours=args.max_hours,
+        name_template=args.name_template, start_number=args.start_number, max_hours=args.max_hours,
         max_consecutive_failures=args.max_consecutive_failures,
         log_path=args.log or f"repeat_runs_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.csv",
     )
@@ -343,7 +373,8 @@ def main(argv):
     try:
         settings = parse_args(argv)
         check_helper_configuration()
-        rc.NewUserHandler().validate(build_input(settings, 1))  # fail fast on a bad base name
+        for index in (1, settings.runs):  # fail fast: first and last name must be valid
+            rc.NewUserHandler().validate(build_input(settings, index))
     except rc.RunError as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
@@ -393,6 +424,7 @@ def main(argv):
 
             summary = run_loop(settings, get_context, refresh, write_row)
         print(f"Finished: {summary}")
+        print(f"Next unused number: --start-number {settings.start_number + summary['completed']}")
         return 1 if summary.get("stopped_early") else 0
     except KeyboardInterrupt:
         print("\nStopped by user. A run that was in progress may be left PENDING/ARMED in the table.")

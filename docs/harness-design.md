@@ -216,14 +216,14 @@ Invoked as `python run_change.py INPUT.json` (credentials from the shell environ
 
 | `change_type` | Status | Fields |
 |---------------|--------|--------|
-| `NEW_USER` (scenario 4) | implemented | `sam_account_name` (base, max 13 chars), `first_name`, `last_name` |
+| `NEW_USER` (scenario 4) | implemented | `sam_account_name` (base, max 15 chars), `first_name`, `last_name`; optional `add_suffix` (default `true`) |
 | `GROUP_ADD`, `GROUP_REMOVE`, `ATTRIBUTE_CHANGE`, `DELETION` | planned | exact existing `sam_account_name` plus scenario-specific fields; no suffix |
 
 ```json
 {"change_type": "NEW_USER", "sam_account_name": "test1_user1", "first_name": "Test", "last_name": "User"}
 ```
 
-`NEW_USER` appends `_<6 random digits>` to the base (`test1_user1_483920`; 20-char `sAMAccountName` limit), creates the user through `ds-data` **without a password or email** (the user is created disabled; verified 2026-11-11 that this does not prevent sync), then performs the timed `add-group-member` into `SYNC_GROUP` after the run is `ARMED`. The IDC username stored in the run record is `<sam_account_name>@<DOMAIN>`, matching the identity store's `UserName`. The script never deletes users; test users stay until removed via a `DELETION` run or manually.
+`NEW_USER` appends `_<4 random digits>` to the base by default (`test1_user1_4839`; 20-char `sAMAccountName` limit, so the base is at most 15 characters). With `"add_suffix": false` the name is used exactly as given and validated as a whole (starts with `test`, letters/digits/underscore, at most 20 characters); the repeat helper uses this because it builds the complete names itself. `NEW_USER` creates the user through `ds-data` **without a password or email** (the user is created disabled; verified 2026-11-11 that this does not prevent sync), then performs the timed `add-group-member` into `SYNC_GROUP` after the run is `ARMED`. The IDC username stored in the run record is `<sam_account_name>@<DOMAIN>`, matching the identity store's `UserName`. The script never deletes users; test users stay until removed via a `DELETION` run or manually.
 
 ## 12. Repeated runs (`script/run_change_repeatedly.py`)
 
@@ -231,6 +231,7 @@ Collects many `NEW_USER` samples in one session: `python run_change_repeatedly.p
 
 - **Spacing:** start-to-start interval plus a random jitter (default 6 min ± 2). A fixed spacing would sample the sync cycle at a few repeating phases; the jitter spreads the samples. A run or key refresh that overruns the interval makes the next run start immediately and is reported as `late_seconds`; the spacing restarts from the actual start, so there are no catch-up bursts.
 - **Credentials:** takes the management-account keys from the environment (or a paste), assumes `MEMBER_ROLE_ARN` itself and renews that session when under 15 minutes remain (the chained-role limit is 1 hour per session). When the management keys expire it pauses, rings the console bell and asks for the portal's pasted `set AWS_...` lines in the same window; keys are kept in memory only. Unattended running is limited by the management keys' lifetime (about 1 hour with the current permission set), so expect to paste fresh keys roughly hourly unless that session duration is raised.
+- **Names:** `--name-template` (default `test{n}_u{n}`) and `--start-number` (default 1). Run *i* uses `n = start + i - 1` and a random 4-digit suffix, e.g. `test5_u5_4821` with first name `test5` and last name `u5_4821` (the first underscore splits them); the helper passes these to `run_change` with `add_suffix: false`. Names are checked for the first and last run before anything starts, and the next unused number is printed at the end.
 - **Safety:** same `test` prefix rule as the single-run script; stops after 3 consecutive failures (`--max-consecutive-failures`), on Ctrl+C, or when the next start would pass `--max-hours`. On Windows it asks the OS not to sleep while it runs.
 - **Output:** `repeat_runs_<UTC time>.csv` with one row per run (planned/actual start, lateness, outcome, `run_id`, final usernames, `t_ad`, duration, error). The usernames can be reused as scenario 5 targets. Latency itself is read from the DynamoDB run records, not from this CSV.
 - The poller schedule must stay `ENABLED` until every run is `OBSERVED` or `TIMEOUT` (runs started late in the session may need up to the 4-hour deadline).

@@ -46,8 +46,8 @@ PLACEHOLDERS = {"DOMAIN", "AD-DIRECTORY-ID", "IDENTITY-STORE-ID", "SYNC-GROUP"}
 # --------------------------------------------------------------------------- #
 TEST_PREFIX = "test"  # safety: only objects whose sam_account_name starts with this are touched
 SAM_MAX_LEN = 20  # AD limit for sAMAccountName
-SUFFIX_DIGITS = 6
-BASE_MAX_LEN = SAM_MAX_LEN - 1 - SUFFIX_DIGITS  # "_" + 6 digits -> 13
+SUFFIX_DIGITS = 4
+BASE_MAX_LEN = SAM_MAX_LEN - 1 - SUFFIX_DIGITS  # "_" + 4 digits -> 15
 RUN_DEADLINE_HOURS = 4  # past the ~3 hr documented window for newly synced identities
 ARM_POLL_SECONDS = 5
 ARM_TIMEOUT_SECONDS = 180
@@ -156,26 +156,42 @@ class NewUserHandler(ChangeHandler):
     scenario = "4_new_user"
     slug = "new-user"
     required = ("sam_account_name", "first_name", "last_name")
+    optional = ("add_suffix",)
 
     def validate(self, params):
         p = super().validate(params)
-        base = p["sam_account_name"]
-        check_test_name(base)
-        if not SAM_PATTERN.match(base):
+        add_suffix = params.get("add_suffix", True)
+        if not isinstance(add_suffix, bool):
+            raise RunError("'add_suffix' must be true or false")
+        p["add_suffix"] = add_suffix
+
+        name = p["sam_account_name"]
+        check_test_name(name)
+        if not SAM_PATTERN.match(name):
             raise RunError("sam_account_name may only contain letters, digits and underscore")
-        if len(base) > BASE_MAX_LEN:
+        if add_suffix:
+            if len(name) > BASE_MAX_LEN:
+                raise RunError(
+                    f"sam_account_name base '{name}' is {len(name)} characters; at most {BASE_MAX_LEN} "
+                    f"allowed (a '_' + {SUFFIX_DIGITS}-digit suffix is appended, AD limit is {SAM_MAX_LEN})"
+                )
+        elif len(name) > SAM_MAX_LEN:
             raise RunError(
-                f"sam_account_name base '{base}' is {len(base)} characters; at most {BASE_MAX_LEN} "
-                f"allowed (a '_' + {SUFFIX_DIGITS}-digit suffix is appended, AD limit is {SAM_MAX_LEN})"
+                f"sam_account_name '{name}' is {len(name)} characters; AD allows at most {SAM_MAX_LEN} "
+                "(add_suffix is false, so the name is used exactly as given)"
             )
         return p
 
     @staticmethod
-    def make_sam_account_name(base):
-        return f"{base}_{secrets.randbelow(10 ** SUFFIX_DIGITS):0{SUFFIX_DIGITS}d}"
+    def make_sam_account_name(base, randbelow=secrets.randbelow):
+        return f"{base}_{randbelow(10 ** SUFFIX_DIGITS):0{SUFFIX_DIGITS}d}"
 
     def setup(self, ctx, params, run_id):
-        sam = self.make_sam_account_name(params["sam_account_name"])
+        # add_suffix=false: the caller (e.g. the repeat helper) supplies the complete final name.
+        if params.get("add_suffix", True):
+            sam = self.make_sam_account_name(params["sam_account_name"])
+        else:
+            sam = params["sam_account_name"]
         try:
             ctx.ds_data.create_user(
                 DirectoryId=DIRECTORY_ID,
