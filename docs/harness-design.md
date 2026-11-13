@@ -152,7 +152,9 @@ Sub-minute polling, if ever needed, would call for a Step Functions loop instead
 
 Receives events from a rule on the default bus with source `aws.identitystore` **and** the documented `detail-type` values (`User|Group Created/Updated/Deleted`, `GroupMembership Created/Deleted`; exact capitalisation and spacing). The `detail-type` filter is required because CloudTrail also delivers Identity Store API calls to EventBridge under the same source. Delivery is at-least-once, unordered and not time-guaranteed (per AWS), so the Lambda is idempotent, uses the event's top-level `time` (whole seconds) as the change time, takes the request ID from `detail["request-id"]`, and writes only the `t1_event*` fields. Events carry no attribute values and no username, so the poller (not the recorder) remains the authority on *what* changed.
 
-Matching a run: exact `detail-type` per scenario (1 `User Updated`; 2 `GroupMembership Created`; 3 `GroupMembership Deleted`; 4 `User Created`; 5 `User Deleted`/`Group Deleted`) plus the target IDs in `detail` (`user.id`, `member.user.id`, `group.id`). Scenario 4 has no IDs up front, so the recorder calls `identitystore:DescribeUser` on `detail.user.id` and compares `UserName` with the run's `idc_username`. Events older than the run's `created_at` and events for another identity store are ignored. Source: [IAM Identity Center event notifications](https://docs.aws.amazon.com/singlesignon/latest/userguide/event-notifications.html), [Set up event notifications](https://docs.aws.amazon.com/singlesignon/latest/userguide/setup-event-notifications.html). See [`t1-polling-design-options.md`](t1-polling-design-options.md).
+Matching a run: exact `detail-type` per scenario (1 `User Updated`; 2 `GroupMembership Created`; 3 `GroupMembership Deleted`; 4 `User Created`; 5 `User Deleted`/`Group Deleted`) plus the target IDs in `detail` (`user.id`, `member.user.id`, `group.id`). Scenario 4 has no IDs up front, so the recorder calls `identitystore:DescribeUser` on `detail.user.id` and compares `UserName` with the run's `idc_username`. Events older than the run's `created_at` and events for another identity store are ignored. **Observed 2026-11-12 (scenario 4):** no event arrived when an AD-synced new user appeared in IDC (rule verified: correct pattern, enabled, created before the change, control event delivered). Treat `t1_event` as best-effort and expect it empty for AD-synced changes; `t1_poll` is the only T1 source. Details in [`t1-polling-design-options.md`](t1-polling-design-options.md).
+
+Source: [IAM Identity Center event notifications](https://docs.aws.amazon.com/singlesignon/latest/userguide/event-notifications.html), [Set up event notifications](https://docs.aws.amazon.com/singlesignon/latest/userguide/setup-event-notifications.html). See [`t1-polling-design-options.md`](t1-polling-design-options.md).
 
 ### 6.3 Deferred T0 (deletions)
 
@@ -203,6 +205,7 @@ Proposed parameters: IDC identity store ID, directory ID, poll interval (default
 
 ## 10. Open items
 
+- Check whether scenarios 1, 2, 3 and 5 produce `aws.identitystore` events for AD-synced changes (scenario 4 produced none). If none do, consider removing the recorder, its rule, role and tests.
 - Pre-provision test users and groups **through `ds-data`** (so they sit in the writable OU) and add them to the IDC sync scope as each scenario's baseline requires.
 - Analysis step: location, output format (CSV/report), and how deferred T0 values and time-into-cycle (README §5.1 step 1) are computed.
 - Optional: sparse GSI for active runs; two-consecutive-read confirmation; Step Functions polling if sub-minute resolution is ever needed.
