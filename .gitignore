@@ -53,3 +53,6 @@ aws-credentials*
 
 # ---- run helper output ----
 repeat_runs_*.csv
+
+# ---- analysis output ----
+results/
