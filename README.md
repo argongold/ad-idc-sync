@@ -1,7 +1,7 @@
 # AWS Managed AD → IAM Identity Center Sync Time Investigation
 
 > **Status:** In progress
-> **Last updated:** 2026-11-12
+> **Last updated:** 2026-11-17
 > **Owner:** _(add name)_
 
 ## 1. Objective
@@ -39,15 +39,15 @@ AD change committed
 
 The **IAM Identity Center periodic sync cycle is the dominant latency term.** DC replication is internal to AWS Managed AD and cannot be tuned.
 
-### 2.2 Architecture diagram (AD → IDC sync)
+### 2.2 Architecture diagram (AD → IDC sync and test harness)
 
-The diagram below visualizes the sync path from §2.1, highlighting that the **configurable AD sync runs inside the AWS managed control plane** (service-to-service, outside the customer VPC) and that the periodic sync cycle is the dominant latency term.
+The diagram below (version 2.0) shows the sync path from §2.1, highlighting that the **configurable AD sync runs inside the AWS managed control plane** (service-to-service, outside the customer VPC) and that the periodic sync cycle is the dominant latency term. It also shows the test harness that measures T0 to T1: the run script on the operator's laptop, the DynamoDB run table, the poller Lambda, and the best-effort EventBridge recorder path. Everything runs in one AWS account in eu-west-1.
 
-Source file: [`docs/ad-idc-sync-architecture.drawio`](docs/ad-idc-sync-architecture.drawio) (open with [draw.io / diagrams.net](https://app.diagrams.net)).
+Source file: [`docs/ad-idc-sync-architecture-v2.0.drawio`](docs/ad-idc-sync-architecture-v2.0.drawio) (open with [draw.io / diagrams.net](https://app.diagrams.net)). The original sync-path-only version is kept as `docs/ad-idc-sync-architecture.drawio` / `.png`.
 
-![AD to IAM Identity Center sync architecture: a change committed in AWS Managed AD is read by the configurable AD sync inside the AWS managed control plane and written to the IDC identity store, enabling downstream access.](docs/ad-idc-sync-architecture.png)
+![AD to IAM Identity Center sync architecture v2.0: a run script changes AWS Managed AD through ds-data; the configurable AD sync writes the change to the IDC identity store; a poller Lambda detects it and records T1 in a DynamoDB run table, with a best-effort EventBridge recorder path.](docs/ad-idc-sync-architecture-v2.0.png)
 
-**Flow:** (1) change committed in AD at **T0** → (2) IDC configurable AD sync reads from AD service-to-service on its periodic cycle (~1 hr default) → (3) change written to the IDC identity store at **T1** (propagation 30 min–2 hr; new identities ~3 hr) → (4) access becomes usable (permission set assignment / console login / app access). Total latency = **T1 − T0**. DC replication and customer VPC/SG/DNS are **not** on this path.
+**Flow:** (1) the run script creates a run record in DynamoDB and the poller arms it by capturing a baseline → (2) the script changes AD through the `ds-data` API (**T0**, the sync group's `WhenChanged`) → (3) IDC configurable AD sync reads from AD service-to-service on its periodic cycle (~1 hr default) → (4) change written to the IDC identity store at **T1** (documented: 30 min–2 hr for updates, ~3 hr for new identities; see the test harness results in §7) → (5) the poller reads the identity store every minute and records the first positive poll as T1 → (6) an EventBridge `aws.identitystore` rule feeds a recorder Lambda (best effort; no events seen for AD-synced changes) → (7) access becomes usable (permission set assignment / console login / app access), which the harness does not measure. Total latency = **T1 − T0**. DC replication and customer VPC/SG/DNS are **not** on this path.
 
 ### 2.3 Networking scope (harness prerequisite, not a latency factor)
 
@@ -209,3 +209,4 @@ _To be populated as experiments run._
 | 2026-11-12 | First end-to-end NEW_USER run: T0 14:03:44Z, last negative poll 14:14:41Z, first positive poll 14:15:42Z, so the IDC share was between 657 s and 718 s (single sample). Added `script/run_change_repeatedly.py` for repeated NEW_USER runs with jittered spacing, in-process role renewal and a CSV log (`docs/harness-design.md` §12). |
 | 2026-11-13 | NEW_USER names: random suffix is now 4 digits (base max 15 chars); `run_change` accepts `add_suffix: false` to use a complete name as given. `run_change_repeatedly` builds `test{n}_u{n}_NNNN` names (`--name-template`, `--start-number`; first name `test{n}`, last name `u{n}_NNNN`). |
 | 2026-11-13 | Added `script/analyze_runs.py`: fetches run records, computes min/median/p95/max per scenario for §7 and draws five graphs (latency over time, latency vs cycle position, run timeline, distribution, observed minute of hour); documented in `docs/harness-design.md` §13. |
+| 2026-11-17 | Architecture diagram v2.0 (`docs/ad-idc-sync-architecture-v2.0.drawio` / `.png`): adds the test harness (run script, DynamoDB run table, poller, EventBridge recorder), labels the 30 min–2 hr / ~3 hr figures as documented values, drops the unused LDAP label, and notes that downstream access is not measured. README §2.2 now embeds v2.0; the original files are kept. |
