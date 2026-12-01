@@ -77,6 +77,7 @@ class Context:
 
     ds_data: object
     table: object
+    identitystore: object = None  # needed by DELETION (looks up the IDC user ID)
     sleep: Callable = time.sleep
     now: Callable = lambda: datetime.now(timezone.utc)
 
@@ -104,6 +105,26 @@ def new_run_id(slug, now):
     return f"{slug}-{now.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(2)}"
 
 
+def is_not_found(err):
+    return err.response.get("Error", {}).get("Code") == "ResourceNotFoundException"
+
+
+def find_idc_user_id(ctx, username):
+    """IDC user ID for a userName (<sam_account_name>@<DOMAIN>), or None if it is not in the identity store."""
+    if ctx.identitystore is None:
+        raise RunError("no identitystore client in the context (use make_context())")
+    try:
+        resp = ctx.identitystore.get_user_id(
+            IdentityStoreId=IDENTITY_STORE_ID,
+            AlternateIdentifier={"UniqueAttribute": {"AttributePath": "userName", "AttributeValue": username}},
+        )
+    except ClientError as err:
+        if is_not_found(err):
+            return None
+        raise RunError(f"identitystore get-user-id failed for {username}: {err}") from err
+    return resp["UserId"]
+
+
 def check_test_name(sam_account_name):
     if not sam_account_name.lower().startswith(TEST_PREFIX):
         raise RunError(
@@ -123,6 +144,7 @@ class ChangeHandler:
     slug = ""  # prefix of run_id
     required = ()
     optional = ()
+    setup_changes_ad = False  # True if setup() leaves AD objects behind that need cleanup if the run fails
 
     def validate(self, params):
         """Return a cleaned copy of params, or raise RunError."""
@@ -157,6 +179,7 @@ class NewUserHandler(ChangeHandler):
     slug = "new-user"
     required = ("sam_account_name", "first_name", "last_name")
     optional = ("add_suffix",)
+    setup_changes_ad = True
 
     def validate(self, params):
         p = super().validate(params)
@@ -255,7 +278,73 @@ class NewUserHandler(ChangeHandler):
         )
 
 
-HANDLERS = {h.change_type: h for h in (NewUserHandler(),)}
+class DeletionHandler(ChangeHandler):
+    """Scenario 5: delete an existing, already synced test user from AD.
+
+    AD keeps no WhenChanged for a deleted object, so T0 is the CloudTrail eventTime of the DeleteUser
+    call. It appears minutes later, so this handler leaves t_ad empty; finalize_deletion_t0.py fills it
+    in afterwards, matching the event by the run's client_token.
+    """
+
+    change_type = "DELETION"
+    scenario = "5_deletion"
+    slug = "deletion"
+    required = ("sam_account_name",)
+
+    def validate(self, params):
+        p = super().validate(params)
+        name = p["sam_account_name"]
+        check_test_name(name)
+        if not SAM_PATTERN.match(name):
+            raise RunError("sam_account_name may only contain letters, digits and underscore")
+        if len(name) > SAM_MAX_LEN:
+            raise RunError(f"sam_account_name '{name}' is {len(name)} characters; AD allows at most {SAM_MAX_LEN}")
+        return p
+
+    def setup(self, ctx, params, run_id):
+        sam = params["sam_account_name"]
+        try:
+            ctx.ds_data.describe_user(DirectoryId=DIRECTORY_ID, SAMAccountName=sam)
+        except ClientError as err:
+            if is_not_found(err):
+                raise RunError(f"user {sam} does not exist in AD") from err
+            raise RunError(f"ds-data describe-user failed for {sam}: {err}") from err
+        user_id = find_idc_user_id(ctx, f"{sam}@{DOMAIN}")
+        if user_id is None:
+            raise RunError(
+                f"user {sam}@{DOMAIN} is not in the IDC identity store yet; only users that have synced can be "
+                "deleted for this measurement"
+            )
+        return {**params, "idc_user_id": user_id}
+
+    def record_fields(self, resolved):
+        sam = resolved["sam_account_name"]
+        return {
+            "target": {
+                "type": "USER",
+                "sam_account_name": sam,
+                "idc_user_id": resolved["idc_user_id"],
+                "idc_username": f"{sam}@{DOMAIN}",
+            },
+            "change": {"operation": "delete-user", "member": sam},
+        }
+
+    def execute(self, ctx, resolved, client_token):
+        sam = resolved["sam_account_name"]
+        local_call_time = ctx.now()
+        try:
+            ctx.ds_data.delete_user(DirectoryId=DIRECTORY_ID, SAMAccountName=sam, ClientToken=client_token)
+        except ClientError as err:
+            raise RunError(f"ds-data delete-user failed for {sam}: {err}") from err
+        print(f"Deleted AD user {sam}")
+        # No t_ad here: it comes from CloudTrail later (finalize_deletion_t0.py).
+        return {
+            "t_ad_source": "pending: CloudTrail DeleteUser eventTime (run finalize_deletion_t0.py)",
+            "local_t0_sanity": local_call_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+        }
+
+
+HANDLERS = {h.change_type: h for h in (NewUserHandler(), DeletionHandler())}
 
 
 # --------------------------------------------------------------------------- #
@@ -380,8 +469,9 @@ def _run(ctx, handler, params, run_id, now):
     try:
         put_record(ctx, record)
     except RunError:
-        print(f"warning: setup already happened but the run record failed; "
-              f"AD object(s) may need manual cleanup: {record['target']}", file=sys.stderr)
+        if handler.setup_changes_ad:
+            print(f"warning: setup already happened but the run record failed; "
+                  f"AD object(s) may need manual cleanup: {record['target']}", file=sys.stderr)
         raise
     print(f"Run {run_id} created (PENDING); waiting for the poller to arm it...")
 
@@ -401,7 +491,10 @@ def _run(ctx, handler, params, run_id, now):
         mark_aborted(ctx, run_id, str(err))
         raise RunError(str(err)) from err
 
-    print(f"Done. T0 (AD WhenChanged) = {t0['t_ad']}")
+    if "t_ad" in t0:
+        print(f"Done. T0 (AD WhenChanged) = {t0['t_ad']}")
+    else:
+        print("Done. T0 is not known yet: it is taken from CloudTrail later (finalize_deletion_t0.py).")
     print(f"  run_id            : {run_id}")
     print(f"  target            : {record['target']}")
     print("The poller will record T1 when the change appears in IAM Identity Center.")
@@ -422,6 +515,7 @@ def make_context(session=None):
     return Context(
         ds_data=session.client("ds-data", region_name=REGION),
         table=session.resource("dynamodb", region_name=REGION).Table(TABLE_NAME),
+        identitystore=session.client("identitystore", region_name=REGION),
     )
 
 

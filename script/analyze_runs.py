@@ -291,6 +291,9 @@ def render_summary(scenario, runs, generated_at, since=None, until=None, cycle_m
     skipped = Counter(r.excluded for r in runs if r.excluded and not r.excluded.startswith("status"))
     if skipped:
         lines.append("Excluded despite OBSERVED: " + ", ".join(f"{n} x {why}" for why, n in skipped.items()) + ".")
+    if scenario == "5_deletion" and skipped.get("no T0 (t_ad_epoch missing)"):
+        lines.append("Deletion T0 comes from CloudTrail: run script\\finalize_deletion_t0.py (events can take 15 minutes "
+                     "or more to appear), fetch again, then report.")
     lines.append("")
     lines.append("| Scenario | Runs | Min | Median | p95 | Max | vs. documented |")
     lines.append("|----------|------|-----|--------|-----|-----|----------------|")

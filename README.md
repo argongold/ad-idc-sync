@@ -1,7 +1,7 @@
 # AWS Managed AD → IAM Identity Center Sync Time Investigation
 
 > **Status:** In progress
-> **Last updated:** 2026-11-17
+> **Last updated:** 2026-12-01
 > **Owner:** _(add name)_
 
 ## 1. Objective
@@ -210,3 +210,4 @@ _To be populated as experiments run._
 | 2026-11-13 | NEW_USER names: random suffix is now 4 digits (base max 15 chars); `run_change` accepts `add_suffix: false` to use a complete name as given. `run_change_repeatedly` builds `test{n}_u{n}_NNNN` names (`--name-template`, `--start-number`; first name `test{n}`, last name `u{n}_NNNN`). |
 | 2026-11-13 | Added `script/analyze_runs.py`: fetches run records, computes min/median/p95/max per scenario for §7 and draws five graphs (latency over time, latency vs cycle position, run timeline, distribution, observed minute of hour); documented in `docs/harness-design.md` §13. |
 | 2026-11-17 | Architecture diagram v2.0 (`docs/ad-idc-sync-architecture-v2.0.drawio` / `.png`): adds the test harness (run script, DynamoDB run table, poller, EventBridge recorder), labels the 30 min–2 hr / ~3 hr figures as documented values, drops the unused LDAP label, and notes that downstream access is not measured. README §2.2 now embeds v2.0; the original files are kept. |
+| 2026-12-01 | Added the DELETION scenario (users only): `run_change` accepts `change_type: DELETION` for a synced test user; `run_change_repeatedly --change-type DELETION` deletes the oldest not-yet-deleted OBSERVED `new_user` users from DynamoDB; T0 comes from the CloudTrail `DeleteUser` event via `script/finalize_deletion_t0.py` (`docs/harness-design.md` §11, §12, §14). |

@@ -1,16 +1,21 @@
-"""Run the NEW_USER change repeatedly to collect many latency samples.
+"""Run a change repeatedly (NEW_USER or DELETION) to collect many latency samples.
 
 Usage (Windows cmd, after setting the management-account keys from the portal):
-    python run_change_repeatedly.py [--runs 60] [--interval-minutes 6] [--jitter-minutes 2]
-                                    [--name-template test{n}_u{n}] [--start-number 1] [--max-hours 7]
+    python run_change_repeatedly.py [--change-type NEW_USER|DELETION] [--runs 60] [--interval-minutes 6]
+                                    [--jitter-minutes 2] [--name-template test{n}_u{n}] [--start-number 1]
+                                    [--max-hours 7]
 
 What it does
     * takes the management-account keys from the environment (AWS_ACCESS_KEY_ID,
       AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN), or asks you to paste them;
     * assumes MEMBER_ROLE_ARN itself and renews that role session before it runs low;
-    * builds the complete user names itself (template + number + random digits, e.g.
+    * NEW_USER: builds the complete user names itself (template + number + random digits, e.g.
       test5_u5_4821 with first name test5 and last name u5_4821) and passes them to
       run_change.run() with add_suffix=false, so run_change uses them exactly as given;
+    * DELETION: takes the users to delete from DynamoDB: test users whose NEW_USER run was OBSERVED
+      (so they exist in IDC) and that have no deletion run yet, oldest first, each deleted once.
+      Their T0 comes from CloudTrail later: run finalize_deletion_t0.py about 15-20 minutes after
+      the last deletion, then analyze_runs.py --scenario 5_deletion;
     * calls run_change.run() in-process once per iteration, spaced start-to-start by
       the interval plus a random jitter (so runs sample the sync cycle at varied phases);
     * when the management keys expire it pauses and asks you to paste fresh ones
@@ -36,6 +41,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import analyze_runs as ar  # noqa: E402  (fetch_items, used to read the deletion pool)
 import run_change as rc  # noqa: E402
 
 # --------------------------------------------------------------------------- #
@@ -182,6 +188,7 @@ class Settings:
     runs: int = 60
     interval_minutes: float = 6.0
     jitter_minutes: float = 2.0
+    change_type: str = "NEW_USER"
     name_template: str = "test{n}_u{n}"  # {n} = start_number + run index - 1
     start_number: int = 1
     max_hours: float = 0.0  # 0 = no limit
@@ -217,6 +224,25 @@ def build_input(settings, index, randbelow=secrets.randbelow):
     }
 
 
+def fetch_deletion_pool(table):
+    """Users that can be deleted: sam_account_name of OBSERVED NEW_USER runs with no deletion run yet.
+
+    A user already tried by any deletion run (even a failed one) is excluded, so nothing is deleted twice.
+    Oldest first, so the users that have been in IDC longest go first.
+    """
+    used = {((i.get("target") or {}).get("sam_account_name") or "").lower() for i in ar.fetch_items(table, "5_deletion")}
+    pool = []
+    for item in sorted(ar.fetch_items(table, "4_new_user"), key=lambda i: i.get("created_at", "")):
+        sam = (item.get("target") or {}).get("sam_account_name")
+        if item.get("status") == "OBSERVED" and sam and sam.lower() not in used:
+            pool.append(sam)
+    return pool
+
+
+def deletion_input(sam_account_name):
+    return {"change_type": "DELETION", "sam_account_name": sam_account_name}
+
+
 def utc(ts):
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime(ISO)
 
@@ -237,8 +263,13 @@ def describe_run(ctx, run_id):
     }
 
 
-def run_loop(settings, get_context, refresh_keys, writer, clock=time.time, sleep=time.sleep, rng=random):
-    """The repeat loop. Returns a summary dict. `get_context` may raise CredentialsExpired."""
+def run_loop(settings, get_context, refresh_keys, writer, clock=time.time, sleep=time.sleep, rng=random,
+             make_input=None):
+    """The repeat loop. Returns a summary dict. `get_context` may raise CredentialsExpired.
+
+    `make_input(index)` returns the input for run `index` (1-based); default: NEW_USER names from the template.
+    """
+    make_input = make_input or (lambda index: build_input(settings, index))
     started = clock()
     deadline = started + settings.max_hours * 3600 if settings.max_hours else None
     summary = {"ok": 0, "failed": 0, "completed": 0}
@@ -271,7 +302,7 @@ def run_loop(settings, get_context, refresh_keys, writer, clock=time.time, sleep
             "index": index, "planned_start": utc(planned), "actual_start": utc(actual),
             "late_seconds": max(0, int(actual - planned)),
         }
-        data = build_input(settings, index)
+        data = make_input(index)
         row["sam_account_name"] = data["sam_account_name"]
         print(f"[{index}/{settings.runs}] {data['sam_account_name']} starting at {row['actual_start']} "
               f"(late {row['late_seconds']} s)")
@@ -332,13 +363,16 @@ def keep_awake(enable):
 # Entry point
 # --------------------------------------------------------------------------- #
 def parse_args(argv):
-    p = argparse.ArgumentParser(description="Run NEW_USER changes repeatedly.")
-    p.add_argument("--runs", type=int, default=60)
+    p = argparse.ArgumentParser(description="Run NEW_USER or DELETION changes repeatedly.")
+    p.add_argument("--change-type", choices=["NEW_USER", "DELETION"], default="NEW_USER",
+                   help="NEW_USER creates users; DELETION deletes synced test users created by earlier NEW_USER runs")
+    p.add_argument("--runs", type=int, default=60, help="for DELETION: at most this many, limited by the pool")
     p.add_argument("--interval-minutes", type=float, default=6.0, help="start-to-start spacing")
     p.add_argument("--jitter-minutes", type=float, default=2.0, help="random +/- added to each interval")
     p.add_argument("--name-template", default="test{n}_u{n}",
-                   help="user name template; {n} counts up, then _NNNN random digits are added (default test{n}_u{n})")
-    p.add_argument("--start-number", type=int, default=1, help="value of {n} for the first run")
+                   help="NEW_USER only: user name template; {n} counts up, then _NNNN random digits are added "
+                        "(default test{n}_u{n})")
+    p.add_argument("--start-number", type=int, default=1, help="NEW_USER only: value of {n} for the first run")
     p.add_argument("--max-hours", type=float, default=0.0, help="do not start runs after this many hours (0 = no limit)")
     p.add_argument("--max-consecutive-failures", type=int, default=3)
     p.add_argument("--log", default="", help="CSV path (default repeat_runs_<UTC time>.csv)")
@@ -357,7 +391,8 @@ def parse_args(argv):
         p.error("need --interval-minutes >= 1 and 0 <= --jitter-minutes < --interval-minutes")
     return Settings(
         runs=args.runs, interval_minutes=args.interval_minutes, jitter_minutes=args.jitter_minutes,
-        name_template=args.name_template, start_number=args.start_number, max_hours=args.max_hours,
+        change_type=args.change_type, name_template=args.name_template, start_number=args.start_number,
+        max_hours=args.max_hours,
         max_consecutive_failures=args.max_consecutive_failures,
         log_path=args.log or f"repeat_runs_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.csv",
     )
@@ -369,12 +404,26 @@ def check_helper_configuration():
         raise rc.RunError("set MEMBER_ROLE_ARN at the top of run_change_repeatedly.py (still a placeholder)")
 
 
+def plan_deletions(settings, pool):
+    """Limit the run count to the pool, validate the chosen names, and return the input provider."""
+    if not pool:
+        raise rc.RunError("no users to delete: found no OBSERVED NEW_USER run without a deletion run. "
+                          "Create users first and wait until they appear in IDC.")
+    settings.runs = min(settings.runs, len(pool))
+    chosen = pool[:settings.runs]
+    handler = rc.DeletionHandler()
+    for sam in chosen:
+        handler.validate(deletion_input(sam))
+    return lambda index: deletion_input(chosen[index - 1])
+
+
 def main(argv):
     try:
         settings = parse_args(argv)
         check_helper_configuration()
-        for index in (1, settings.runs):  # fail fast: first and last name must be valid
-            rc.NewUserHandler().validate(build_input(settings, index))
+        if settings.change_type == "NEW_USER":
+            for index in (1, settings.runs):  # fail fast: first and last name must be valid
+                rc.NewUserHandler().validate(build_input(settings, index))
     except rc.RunError as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
@@ -408,6 +457,19 @@ def main(argv):
                 print(f"error: could not use the member role: {err}", file=sys.stderr)
                 return 1
 
+        make_input = None
+        if settings.change_type == "DELETION":
+            try:
+                pool = fetch_deletion_pool(rc.make_context(manager.member_session()).table)
+                make_input = plan_deletions(settings, pool)
+            except rc.RunError as err:
+                print(f"error: {err}", file=sys.stderr)
+                return 1
+            except ClientError as err:
+                print(f"error: could not read the run table ({err})", file=sys.stderr)
+                return 1
+            print(f"Deletion pool: {len(pool)} user(s) never deleted; the oldest {settings.runs} will be deleted, one each.")
+
         total = settings.runs * settings.interval_minutes / 60
         print(f"{settings.runs} runs, about every {settings.interval_minutes:g} min "
               f"(+/- {settings.jitter_minutes:g}); roughly {total:.1f} h. CSV: {settings.log_path}")
@@ -422,9 +484,13 @@ def main(argv):
                 csv_writer.writerow({c: row.get(c, "") for c in CSV_COLUMNS})
                 fh.flush()
 
-            summary = run_loop(settings, get_context, refresh, write_row)
+            summary = run_loop(settings, get_context, refresh, write_row, make_input=make_input)
         print(f"Finished: {summary}")
-        print(f"Next unused number: --start-number {settings.start_number + summary['completed']}")
+        if settings.change_type == "NEW_USER":
+            print(f"Next unused number: --start-number {settings.start_number + summary['completed']}")
+        else:
+            print("Deletion T0 comes from CloudTrail: in 15-20 minutes run finalize_deletion_t0.py, "
+                  "then analyze_runs.py --scenario 5_deletion.")
         return 1 if summary.get("stopped_early") else 0
     except KeyboardInterrupt:
         print("\nStopped by user. A run that was in progress may be left PENDING/ARMED in the table.")
