@@ -27,11 +27,25 @@ def client_error(code="Boom"):
 
 
 class FakeDsData:
-    def __init__(self, when_changed=("20261111145900.0Z", "20261111150005.0Z"), fail_add=False, fail_create=False):
+    def __init__(self, when_changed=("20261111145900.0Z", "20261111150005.0Z"), fail_add=False, fail_create=False,
+                 existing_users=("test7_u7_1234",), fail_delete=False):
         self.when_changed = list(when_changed)
         self.fail_add = fail_add
         self.fail_create = fail_create
+        self.existing_users = set(existing_users)
+        self.fail_delete = fail_delete
         self.calls = []
+
+    def describe_user(self, **kw):
+        if kw["SAMAccountName"] not in self.existing_users:
+            raise client_error("ResourceNotFoundException")
+        return {"SAMAccountName": kw["SAMAccountName"]}
+
+    def delete_user(self, **kw):
+        if self.fail_delete:
+            raise client_error("AccessDeniedException")
+        self.calls.append(("delete_user", kw))
+        return {}
 
     def create_user(self, **kw):
         if self.fail_create:
@@ -48,6 +62,19 @@ class FakeDsData:
     def describe_group(self, **kw):
         value = self.when_changed[0] if len(self.when_changed) == 1 else self.when_changed.pop(0)
         return {"OtherAttributes": {"WhenChanged": {"S": value}}}
+
+
+class FakeIdStore:
+    def __init__(self, users=None):
+        self.users = users or {"test7_u7_1234@corp.example.com": "idc-user-7"}
+        self.calls = []
+
+    def get_user_id(self, IdentityStoreId, AlternateIdentifier):
+        name = AlternateIdentifier["UniqueAttribute"]["AttributeValue"]
+        self.calls.append((IdentityStoreId, name))
+        if name not in self.users:
+            raise client_error("ResourceNotFoundException")
+        return {"UserId": self.users[name]}
 
 
 class FakeTable:
@@ -78,8 +105,9 @@ class FakeTable:
                 item[k[1:]] = v
 
 
-def ctx(ds=None, table=None):
-    return rc.Context(ds_data=ds or FakeDsData(), table=table or FakeTable(), sleep=lambda s: None, now=lambda: NOW)
+def ctx(ds=None, table=None, idstore=None):
+    return rc.Context(ds_data=ds or FakeDsData(), table=table or FakeTable(), identitystore=idstore or FakeIdStore(),
+                      sleep=lambda s: None, now=lambda: NOW)
 
 
 VALID = {"change_type": "NEW_USER", "sam_account_name": "test1_user1", "first_name": "Test", "last_name": "User"}
@@ -191,6 +219,7 @@ def test_make_context_uses_the_given_session():
 
     c = rc.make_context(Session())
     assert c.ds_data == ("client", "ds-data", "eu-west-1") and c.table == ("table", rc.TABLE_NAME)
+    assert c.identitystore == ("client", "identitystore", "eu-west-1")
 
 
 def test_t0_not_established_marks_aborted():
@@ -257,3 +286,90 @@ def test_suffix_is_still_added_by_default():
     rc.run(ctx(ds, table), VALID)
     sam = ds.calls[0][1]["SAMAccountName"]
     assert sam.startswith("test1_user1_") and len(sam) == len("test1_user1_") + 4
+
+
+# ---------------------------- DELETION ---------------------------- #
+DELETE = {"change_type": "DELETION", "sam_account_name": "test7_u7_1234"}
+
+
+def test_deletion_input_is_validated():
+    h = rc.DeletionHandler()
+    assert h.validate(DELETE)["sam_account_name"] == "test7_u7_1234"
+    with pytest.raises(rc.RunError, match="must start with 'test'"):
+        h.validate({**DELETE, "sam_account_name": "alice"})  # safety: never delete a non-test user
+    with pytest.raises(rc.RunError, match="letters, digits"):
+        h.validate({**DELETE, "sam_account_name": "test7-u7"})
+    with pytest.raises(rc.RunError, match="at most 20"):
+        h.validate({**DELETE, "sam_account_name": "test_" + "a" * 16})
+    with pytest.raises(rc.RunError, match="unknown field"):
+        h.validate({**DELETE, "first_name": "x"})
+    with pytest.raises(rc.RunError, match="sam_account_name"):
+        h.validate({"change_type": "DELETION"})
+    assert rc.select_handler(DELETE).scenario == "5_deletion"
+
+
+def test_deletion_end_to_end_records_target_and_leaves_t0_for_cloudtrail():
+    ds, table, idstore = FakeDsData(), FakeTable(), FakeIdStore()
+    run_id = rc.run(ctx(ds, table, idstore), DELETE)
+    rec = table.items[run_id]
+    assert rec["scenario"] == "5_deletion" and run_id.startswith("deletion-")
+    assert rec["target"] == {"type": "USER", "sam_account_name": "test7_u7_1234",
+                             "idc_user_id": "idc-user-7", "idc_username": "test7_u7_1234@corp.example.com"}
+    assert rec["client_token"] == f"{run_id}-change"
+    assert ds.calls == [("delete_user", {"DirectoryId": "d-test", "SAMAccountName": "test7_u7_1234",
+                                         "ClientToken": f"{run_id}-change"})]
+    assert idstore.calls == [("d-store", "test7_u7_1234@corp.example.com")]
+    # T0 is deferred: no t_ad yet, but the source and the local sanity time are recorded
+    assert "t_ad" not in rec and "t_ad_epoch" not in rec
+    assert rec["t_ad_source"].startswith("pending: CloudTrail") and rec["local_t0_sanity"] == "2026-11-11T15:00:00.000Z"
+    assert rec["status"] == "PENDING"  # the script never sets ARMED/OBSERVED itself
+
+
+def test_deletion_refuses_users_missing_from_ad_or_idc_and_changes_nothing():
+    ds, table = FakeDsData(existing_users=()), FakeTable()
+    with pytest.raises(rc.RunError, match="does not exist in AD") as exc:
+        rc.run(ctx(ds, table), DELETE)
+    assert ds.calls == [] and table.items == {} and exc.value.run_id  # no record, nothing deleted
+
+    ds, table = FakeDsData(), FakeTable()
+    with pytest.raises(rc.RunError, match="not in the IDC identity store yet"):
+        rc.run(ctx(ds, table, FakeIdStore(users={"someone@corp.example.com": "x"})), DELETE)
+    assert ds.calls == [] and table.items == {}
+
+
+def test_deletion_does_not_delete_when_baseline_rejected_or_arming_fails():
+    ds, table = FakeDsData(), FakeTable(statuses=["PENDING", "INVALID_BASELINE"])
+    with pytest.raises(rc.BaselineRejected):
+        rc.run(ctx(ds, table), DELETE)
+    assert ds.calls == []
+    ds, table = FakeDsData(), FakeTable(statuses=["PENDING"])
+    with pytest.raises(rc.RunError, match="not ARMED"):
+        rc.run(ctx(ds, table), DELETE)
+    assert ds.calls == []
+
+
+def test_deletion_failure_marks_the_run_aborted():
+    ds, table = FakeDsData(fail_delete=True), FakeTable()
+    with pytest.raises(rc.RunError, match="delete-user failed"):
+        rc.run(ctx(ds, table), DELETE)
+    (run_id,) = table.items
+    assert table.items[run_id]["status"] == "ABORTED"
+
+
+def test_deletion_without_identitystore_client_is_a_clear_error():
+    bare = rc.Context(ds_data=FakeDsData(), table=FakeTable(), sleep=lambda s: None, now=lambda: NOW)
+    with pytest.raises(rc.RunError, match="identitystore client"):
+        rc.run(bare, DELETE)
+
+
+def test_new_user_run_still_warns_about_cleanup_only_when_it_created_something(capsys):
+    class FailingPut(FakeTable):
+        def put_item(self, Item, **kw):
+            raise client_error("ProvisionedThroughputExceededException")
+
+    with pytest.raises(rc.RunError):
+        rc.run(ctx(table=FailingPut()), VALID)
+    assert "may need manual cleanup" in capsys.readouterr().err
+    with pytest.raises(rc.RunError):
+        rc.run(ctx(table=FailingPut()), DELETE)
+    assert "may need manual cleanup" not in capsys.readouterr().err

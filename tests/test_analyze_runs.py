@@ -332,3 +332,13 @@ def test_new_identity_line_only_when_data_reaches_it(tmp_path, monkeypatch):
     assert calls == []  # 50 min: the 180-min line would only squeeze the plot
     ar.draw_graphs(ar.build_runs([item(0, latency=3 * 3600 + 600)]), "4_new_user", str(tmp_path), 60)
     assert len(calls) == 1
+
+
+def test_deletion_summary_points_to_the_finalizer_when_t0_is_missing():
+    no_t0 = item(0, scenario="5_deletion")
+    del no_t0["t_ad_epoch"]
+    text = ar.render_summary("5_deletion", ar.build_runs([no_t0, item(1)]), "x")
+    assert "finalize_deletion_t0.py" in text and "1 x no T0" in text
+    # not shown for other scenarios, or when every deletion run has its T0
+    assert "finalize_deletion_t0.py" not in ar.render_summary("4_new_user", ar.build_runs([no_t0]), "x")
+    assert "finalize_deletion_t0.py" not in ar.render_summary("5_deletion", ar.build_runs([item(1)]), "x")

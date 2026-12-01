@@ -378,3 +378,87 @@ def test_main_rejects_bad_base_name(monkeypatch, capsys):
     monkeypatch.setattr(rr, "MEMBER_ROLE_ARN", "arn:aws:iam::123456789012:role/R")
     assert rr.main(["--name-template", "alice{n}_u{n}"]) == 1
     assert "must start with 'test'" in capsys.readouterr().err
+
+
+# ---------------------------- DELETION mode ---------------------------- #
+class PoolTable:
+    """Fake run table answering by-scenario queries."""
+
+    def __init__(self, items):
+        self.items = items
+
+    def query(self, IndexName, KeyConditionExpression, **kw):
+        from boto3.dynamodb.conditions import ConditionExpressionBuilder
+
+        _, _, values = ConditionExpressionBuilder().build_expression(KeyConditionExpression, is_key_condition=True)
+        scenario = next(v for v in values.values() if v.endswith(("_new_user", "_deletion")))
+        return {"Items": [i for i in self.items if i["scenario"] == scenario]}
+
+
+def run_item(scenario, sam, status="OBSERVED", created="2026-11-13T09:00:00Z"):
+    return {"run_id": f"{scenario}-{sam}", "scenario": scenario, "status": status, "created_at": created,
+            "target": {"sam_account_name": sam}}
+
+
+def test_pool_has_only_observed_users_without_a_deletion_run_oldest_first():
+    table = PoolTable([
+        run_item("4_new_user", "test3_u3_0003", created="2026-11-13T09:30:00Z"),
+        run_item("4_new_user", "test1_u1_0001", created="2026-11-13T09:00:00Z"),
+        run_item("4_new_user", "test2_u2_0002", created="2026-11-13T09:15:00Z"),
+        run_item("4_new_user", "test4_u4_0004", status="ARMED"),  # not in IDC yet
+        run_item("4_new_user", "test5_u5_0005", status="TIMEOUT"),
+        run_item("4_new_user", "test6_u6_0006", created="2026-11-13T10:00:00Z"),
+        run_item("5_deletion", "TEST2_U2_0002", status="OBSERVED"),  # already deleted (case-insensitive)
+        run_item("5_deletion", "test6_u6_0006", status="ABORTED"),  # even a failed attempt excludes the user
+    ])
+    assert rr.fetch_deletion_pool(table) == ["test1_u1_0001", "test3_u3_0003"]
+
+
+def test_empty_pool_is_a_clear_error():
+    assert rr.fetch_deletion_pool(PoolTable([])) == []
+    with pytest.raises(rc.RunError, match="no users to delete"):
+        rr.plan_deletions(rr.Settings(change_type="DELETION"), [])
+
+
+def test_plan_limits_runs_to_the_pool_and_builds_deletion_inputs():
+    settings = rr.Settings(change_type="DELETION", runs=60)
+    make_input = rr.plan_deletions(settings, ["test1_u1_0001", "test2_u2_0002", "test3_u3_0003"])
+    assert settings.runs == 3
+    assert make_input(1) == {"change_type": "DELETION", "sam_account_name": "test1_u1_0001"}
+    assert make_input(3)["sam_account_name"] == "test3_u3_0003"
+    few = rr.Settings(change_type="DELETION", runs=2)
+    rr.plan_deletions(few, ["test1_u1_0001", "test2_u2_0002", "test3_u3_0003"])
+    assert few.runs == 2
+
+
+def test_plan_refuses_a_non_test_name_before_anything_runs():
+    with pytest.raises(rc.RunError, match="must start with 'test'"):
+        rr.plan_deletions(rr.Settings(change_type="DELETION"), ["test1_u1_0001", "alice"])
+
+
+def test_loop_deletes_the_pool_in_order_and_logs_the_names(monkeypatch):
+    s = rr.Settings(change_type="DELETION", runs=3, interval_minutes=2, jitter_minutes=0)
+    pool = ["test1_u1_0001", "test2_u2_0002", "test3_u3_0003"]
+    make_input = rr.plan_deletions(s, pool)
+    seen = []
+
+    def fake_run(ctx, data):
+        seen.append(data)
+        return f"deletion-{len(seen)}"
+
+    monkeypatch.setattr(rc, "run", fake_run)
+    clock = Clock()
+    rows = []
+    ctx = type("C", (), {"table": type("T", (), {"get_item": lambda self, **kw: {}})()})()
+    summary = rr.run_loop(s, lambda: ctx, lambda r: None, rows.append, clock=clock, sleep=clock.sleep,
+                          rng=random.Random(1), make_input=make_input)
+    assert summary == {"ok": 3, "failed": 0, "completed": 3}
+    assert [d["sam_account_name"] for d in seen] == pool and all(d["change_type"] == "DELETION" for d in seen)
+    assert [r["sam_account_name"] for r in rows] == pool
+
+
+def test_parse_args_change_type():
+    assert rr.parse_args([]).change_type == "NEW_USER"
+    assert rr.parse_args(["--change-type", "DELETION"]).change_type == "DELETION"
+    with pytest.raises(SystemExit):
+        rr.parse_args(["--change-type", "GROUP_ADD"])

@@ -162,7 +162,7 @@ A deleted object has no `WhenChanged`. For scenario 5, T0 is the CloudTrail `eve
 
 **Verified (2026-11-10):** the event is retrievable with `aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=DeleteUser` and shows `eventSource = ds.amazonaws.com` (not a separate `ds-data` source), `eventName = DeleteUser`, and an ISO 8601 UTC `eventTime` with 1-second resolution. Because `ds.amazonaws.com` is shared with the Directory Service control-plane API, the lookup filters on event name and matches the run by `requestParameters.sAMAccountName`.
 
-**Matching events to runs (proposed, not yet tested):** the script sends a unique `--client-token` (1–128 characters, e.g. `<run_id>-change`) with the timed `ds-data` call and stores it in the run record as `client_token`. CloudTrail's example log entries show `clientToken` inside `requestParameters`, so the analysis can match the event to the run exactly rather than by username and time window. Note that a client token is idempotent for 8 hours: reusing a token with changed parameters returns `ConflictException`, so tokens must be unique per call.
+**Implemented in `script/finalize_deletion_t0.py`** (see §14). **Matching events to runs (the client-token match is not yet verified against a real event; the script falls back to sAMAccountName plus call time):** the script sends a unique `--client-token` (1–128 characters, e.g. `<run_id>-change`) with the timed `ds-data` call and stores it in the run record as `client_token`. CloudTrail's example log entries show `clientToken` inside `requestParameters`, so the analysis can match the event to the run exactly rather than by username and time window. Note that a client token is idempotent for 8 hours: reusing a token with changed parameters returns `ConflictException`, so tokens must be unique per call.
 
 The CloudTrail time is the service-side time of the API call, not the AD commit, so it carries a small additional offset compared with `WhenChanged`; this is negligible against 30-minute-plus windows but is recorded via `t_ad_source`.
 
@@ -217,13 +217,16 @@ Invoked as `python run_change.py INPUT.json` (credentials from the shell environ
 | `change_type` | Status | Fields |
 |---------------|--------|--------|
 | `NEW_USER` (scenario 4) | implemented | `sam_account_name` (base, max 15 chars), `first_name`, `last_name`; optional `add_suffix` (default `true`) |
-| `GROUP_ADD`, `GROUP_REMOVE`, `ATTRIBUTE_CHANGE`, `DELETION` | planned | exact existing `sam_account_name` plus scenario-specific fields; no suffix |
+| `DELETION` (scenario 5, users only) | implemented | `sam_account_name`: an existing test user that has already synced into IDC; used exactly as given |
+| `GROUP_ADD`, `GROUP_REMOVE`, `ATTRIBUTE_CHANGE` | planned | exact existing `sam_account_name` plus scenario-specific fields; no suffix |
 
 ```json
 {"change_type": "NEW_USER", "sam_account_name": "test1_user1", "first_name": "Test", "last_name": "User"}
 ```
 
 `NEW_USER` appends `_<4 random digits>` to the base by default (`test1_user1_4839`; 20-char `sAMAccountName` limit, so the base is at most 15 characters). With `"add_suffix": false` the name is used exactly as given and validated as a whole (starts with `test`, letters/digits/underscore, at most 20 characters); the repeat helper uses this because it builds the complete names itself. `NEW_USER` creates the user through `ds-data` **without a password or email** (the user is created disabled; verified 2026-11-11 that this does not prevent sync), then performs the timed `add-group-member` into `SYNC_GROUP` after the run is `ARMED`. The IDC username stored in the run record is `<sam_account_name>@<DOMAIN>`, matching the identity store's `UserName`. The script never deletes users; test users stay until removed via a `DELETION` run or manually.
+
+`DELETION` input is `{"change_type": "DELETION", "sam_account_name": "test7_u7_1234"}`. Before anything is changed the script checks that the user exists in AD (`ds-data describe-user`) and in the IDC identity store (`identitystore get-user-id` on `<sam_account_name>@<DOMAIN>`, which supplies `target.idc_user_id` for the poller); a missing user stops the run with no record and no change. After the run is `ARMED` it calls `ds-data delete-user` with the run's client token. A deleted object has no `WhenChanged`, so the script writes no `t_ad`; it records `local_t0_sanity` and a `t_ad_source` of "pending: CloudTrail" and leaves T0 to `finalize_deletion_t0.py` (§14). The `test` prefix rule applies, so only test users can be deleted.
 
 ## 12. Repeated runs (`script/run_change_repeatedly.py`)
 
@@ -234,6 +237,7 @@ Collects many `NEW_USER` samples in one session: `python run_change_repeatedly.p
 - **Names:** `--name-template` (default `test{n}_u{n}`) and `--start-number` (default 1). Run *i* uses `n = start + i - 1` and a random 4-digit suffix, e.g. `test5_u5_4821` with first name `test5` and last name `u5_4821` (the first underscore splits them); the helper passes these to `run_change` with `add_suffix: false`. Names are checked for the first and last run before anything starts, and the next unused number is printed at the end.
 - **Safety:** same `test` prefix rule as the single-run script; stops after 3 consecutive failures (`--max-consecutive-failures`), on Ctrl+C, or when the next start would pass `--max-hours`. On Windows it asks the OS not to sleep while it runs.
 - **Output:** `repeat_runs_<UTC time>.csv` with one row per run (planned/actual start, lateness, outcome, `run_id`, final usernames, `t_ad`, duration, error). The usernames can be reused as scenario 5 targets. Latency itself is read from the DynamoDB run records, not from this CSV.
+- **Deletion mode** (`--change-type DELETION`): the users come from DynamoDB, not from names the helper invents. The pool is every `4_new_user` run that is `OBSERVED` (so the user exists in IDC) and whose user has no `5_deletion` run yet (even a failed attempt counts, so nothing is deleted twice), oldest first. The run count is limited to the pool size, each user is deleted once, and the schedule and credential handling are the same as for creations. Do not run creations and deletions in the same session: both change the same sync group and would blur each other. When it finishes it reminds you to run `finalize_deletion_t0.py`.
 - The poller schedule must stay `ENABLED` until every run is `OBSERVED` or `TIMEOUT` (runs started late in the session may need up to the 4-hour deadline).
 
 ## 13. Analysis (`script/analyze_runs.py`)
@@ -244,6 +248,16 @@ Reads the run records and produces the README §7 numbers and graphs. `python an
 - **Outputs** in `results/` (gitignored): `<p>_runs.csv` (one row per run), `<p>_summary.md` (status counts and the §7 table row: runs, min, median, p95, max in minutes, plus how many runs fell within the documented 2 hr / 3 hr windows; p95 is flagged as indicative below 20 runs), and graphs `<p>_latency_over_time.png`, `<p>_latency_vs_cycle_phase.png`, `<p>_timeline.png`, `<p>_distribution.png`, `<p>_observed_minute_of_hour.png`. A periodic sync shows as a sawtooth over time, a diagonal against cycle position, run bars ending in batches on the timeline, and clusters in the minute-of-hour histogram.
 - Graphs need matplotlib (`script/requirements-analysis.txt`). Fetch after the last run is `OBSERVED` or `TIMEOUT`; runs still `ARMED` are counted but excluded from the statistics.
 - Not yet implemented: overlaying real sync times from CloudTrail (README §5.1 step 1).
+
+## 14. Deletion T0 finalizer (`script/finalize_deletion_t0.py`)
+
+`python finalize_deletion_t0.py [--dry-run]` finds `5_deletion` runs where the delete call was made (`local_t0_sanity` set, status not `ABORTED`, `INVALID_BASELINE` or `PENDING`) but `t_ad_epoch` is still missing, looks up `DeleteUser` events from `ds.amazonaws.com` in CloudTrail (one lookup covering all pending runs, from 10 minutes before the earliest run was created), and writes `t_ad`, `t_ad_epoch` and `t_ad_source` into the record. If the run already has a first positive poll it also writes `idc_share_sec` and `idc_share_lower_sec`; the analysis recomputes them anyway.
+
+- **Matching:** by the run's `client_token` (`requestParameters.clientToken`); if the event has no token, by `sAMAccountName` within 5 minutes of the recorded call time, and only if exactly one event fits. An event more than 5 minutes away from the recorded call time is reported as suspect and not used.
+- **Safe to repeat:** only runs without `t_ad_epoch` are touched, and the write is conditional on it still being absent. Runs whose event is not visible yet are listed as pending; CloudTrail can take 15 minutes or more, so run it again later.
+- **Run it** after a deletion session, at least 15-20 minutes after the last deletion, then fetch and report with `analyze_runs.py --scenario 5_deletion`. The analysis summary reminds you when deletion runs are still missing T0.
+- Uses the standard AWS credentials in the shell (region eu-west-1) and needs `cloudtrail:LookupEvents`.
+- T0 is the service-side time of the API call (one-second resolution), not the AD commit time, so it carries a small offset compared with `WhenChanged`; it is negligible against latencies of minutes. `t_ad_source` records the source.
 
 ## References
 
